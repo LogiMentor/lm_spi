@@ -16,7 +16,22 @@ The `src` folder contains `lm_spi_slave.vhd`.
 # Simulation
 
 The self-checking regression requires GHDL with VHDL-2008 support and no
-third-party verification library:
+third-party verification library.
+
+On Linux, macOS, or WSL:
+
+```bash
+./sim/run_ghdl.sh
+```
+
+On Ubuntu or Debian, GHDL may be installed with:
+
+```bash
+sudo apt-get update
+sudo apt-get install ghdl
+```
+
+On Windows PowerShell:
 
 ```powershell
 ./sim/run_ghdl.ps1
@@ -32,13 +47,20 @@ late-refill behavior without torn words, TX underflow, the
 
 Install the repository-managed Git hooks once per clone:
 
+```bash
+./tools/install_git_hooks.sh
+```
+
+or, from Windows PowerShell:
+
 ```powershell
 ./tools/install_git_hooks.ps1
 ```
 
 The hooks check staged files, commit metadata, commit messages, and whitespace.
-GitHub Actions repeats the history check and runs the complete GHDL regression
-and synthesis check for pushes and pull requests.
+They use Bash when available and fall back to PowerShell. GitHub Actions runs
+the native Bash tools on Ubuntu and the PowerShell tools on Windows, including
+the complete GHDL regression and synthesis check.
 
 # Interface contract
 

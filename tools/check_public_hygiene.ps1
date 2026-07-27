@@ -45,7 +45,10 @@ $forbiddenEmailPatterns = @(
   "(?i)@hexagon\.com$"
 )
 
-$excludedContentPath = "tools/check_public_hygiene.ps1"
+$excludedContentPaths = @(
+  "tools/check_public_hygiene.ps1",
+  "tools/check_public_hygiene.sh"
+)
 
 function Invoke-Git {
   param(
@@ -150,11 +153,10 @@ function Test-GitContent {
     $arguments += $Revision
   }
 
-  $arguments += @(
-    "--",
-    ".",
-    ":(exclude)$excludedContentPath"
-  )
+  $arguments += @("--", ".")
+  foreach ($excludedContentPath in $excludedContentPaths) {
+    $arguments += ":(exclude)$excludedContentPath"
+  }
 
   $output = & git -C $repoRoot @arguments 2>&1
   $exitCode = $LASTEXITCODE

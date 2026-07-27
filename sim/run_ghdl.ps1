@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$workDir = Join-Path $PSScriptRoot "work-ghdl"
+$workDir = Join-Path $PSScriptRoot "work-ghdl-windows"
 
 New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 Push-Location $workDir

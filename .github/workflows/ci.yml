@@ -30,8 +30,8 @@ jobs:
           persist-credentials: false
 
       - name: Check public history
-        shell: pwsh
-        run: ./tools/check_public_hygiene.ps1 -Mode History -RevisionRange HEAD
+        shell: bash
+        run: ./tools/check_public_hygiene.sh --mode History --revision-range HEAD
 
   ghdl:
     name: ghdl
@@ -47,6 +47,30 @@ jobs:
         with:
           version: 6.0.0
           backend: mcode
+
+      - name: Run regression and synthesis check
+        shell: bash
+        run: ./sim/run_ghdl.sh
+
+  windows:
+    name: windows
+    runs-on: windows-2025
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up GHDL
+        uses: ghdl/setup-ghdl@75eff367dadc0cd06454a118db0b458d44fdc3c3 # v1.5.1
+        with:
+          version: 6.0.0
+          backend: mcode
+
+      - name: Check public history
+        shell: pwsh
+        run: ./tools/check_public_hygiene.ps1 -Mode History -RevisionRange HEAD
 
       - name: Run regression and synthesis check
         shell: pwsh
