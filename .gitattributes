@@ -1,14 +1,41 @@
 * text=auto
 
 *.vhd text eol=lf
+*.vhdl text eol=lf
 *.md text eol=lf
+*.txt text eol=lf
 *.ps1 text eol=lf
 *.sh text eol=lf
 *.tcl text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.ini text eol=lf
+*.cfg text eol=lf
+*.conf text eol=lf
 *.yaml text eol=lf
 *.yml text eol=lf
 
+.editorconfig text eol=lf
 .gitattributes text eol=lf
 .githooks/* text eol=lf
 .gitignore text eol=lf
+.gitmodules text eol=lf
 LICENSE text eol=lf
+NOTICE text eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.ghw binary
+*.vcd binary
+*.fst binary
+*.wlf binary
+*.vpd binary
+*.fsdb binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.zip binary
+*.gz binary
