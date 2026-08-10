@@ -1,35 +1,137 @@
 # CDC and timing constraints
 
-`lm_spi_slave` contains two unrelated clocks: `clk_i` and `spi_sck_i`.
-Integrators must declare both clocks and describe their asynchronous
-relationship in the constraints for the target FPGA or ASIC flow.
+`lm_spi_slave` contains two unrelated clock domains: the application clock
+`clk_i` and the externally supplied SPI clock `spi_sck_i`. Integration must
+declare both clocks and constrain their asynchronous relationship using the
+methodology required by the target FPGA or ASIC flow.
 
-The RTL marks the first two stages of each single-bit synchronizer with the
-portable `ASYNC_REG` attribute. Check the synthesis and implementation reports
-to confirm that the target tool recognizes the attribute and places the stages
-appropriately.
+This document separates three concerns:
 
-The multi-bit RX result and TX mailbox use a multi-cycle-path protocol:
+- **Protocol assumptions** define how the environment must operate the core.
+- **CDC structures** describe how the RTL transfers events and bundled data.
+- **STA responsibilities** define what target-specific constraints and reviews
+  must accomplish.
 
-- the source data register remains unchanged while a toggle crosses the clock
-  boundary;
-- the destination observes the synchronized toggle only after two destination
-  clock edges;
-- the acknowledgement prevents the source from overwriting TX data before the
-  destination has captured it.
+The bundled-data crossings are not ordinary synchronous multicycle paths. Do
+not apply a naive synchronous multicycle exception merely because the protocol
+holds data stable for multiple clock edges.
 
-Do not apply a blanket false path to every register in this block. Constrain or
-waive only the identified CDC paths according to the target tool's recommended
-flow, and run its structural CDC analysis.
+## Protocol assumptions
 
-The first TX word is intentionally preloaded before `spi_ssel_i` becomes
-active because no SPI clock edge exists beforehand on which to synchronize a
-request. Board-level and system timing must therefore ensure that the accepted
-mailbox word is stable before slave select and the first MISO sampling edge.
-Following words use the request/acknowledgement protocol and must be queued at
-least two MISO-change edges before their word boundary.
+- `clk_i` must be faster than `spi_sck_i`. Consecutive completed-word and
+  underflow event toggles must be separated sufficiently for their destination
+  synchronizers to observe every change without aliasing.
+- The first TX word must complete its `tx_valid_i`/`tx_ready_o` handshake early
+  enough for the internal mailbox word and request state to be stable with
+  sufficient setup margin before `spi_ssel_i` is asserted and before the first
+  relevant SCK edge. The producer does not need to hold `tx_data_i` after the
+  handshake.
+- Later TX words must be accepted early enough for the synchronized request to
+  reach the SPI change-edge domain before the intended word boundary.
+- Assert and release `rst_n_i` only while slave select is inactive. Hold
+  `spi_sck_i` at its configured idle CPOL level and allow reset to be observed
+  sufficiently by all domains before normal activity.
+- External SPI timing, electrical loading, and shared-bus behavior must satisfy
+  the controller, board, and target-device requirements.
 
-Cell and pin names are synthesis-tool dependent, so this repository does not
-ship an SDC/XDC file that could silently match the wrong objects. Add concrete
-constraints at the integration level and review all unmatched-constraint and
-unconstrained-path reports.
+These operating rules establish data stability for the bundled crossings, but
+they do not by themselves constitute timing exceptions or prove physical CDC
+implementation quality.
+
+## CDC structures
+
+### RX completed-word crossing
+
+When a complete word is captured, the SPI capture domain stores it in a
+dedicated register and toggles a completed-word event bit. The event toggle
+crosses through synchronization stages into `clk_i`. The destination detects
+the synchronized change and only then captures the bundled RX register into
+`rx_data_o` and pulses `rx_valid_o`.
+
+The SPI-domain RX register remains stable until the next complete word. Slave
+deselection clears an incomplete shift operation but does not clear an already
+completed word or its event, so a word completed immediately before deselection
+can still cross after synchronization latency.
+
+### TX request crossing
+
+A rising-`clk_i` ready/valid handshake captures `tx_data_i` into a one-entry
+source-domain mailbox and toggles a request bit. The request toggle is
+synchronized into the SPI change-edge domain selected by the configured
+CPOL/CPHA mode. Mailbox data remains stable while the request is outstanding.
+
+At a word boundary, the SPI domain captures the complete bundled mailbox word
+before acknowledging the request. The source mailbox cannot accept replacement
+data until the acknowledgement has returned to `clk_i`. A request that arrives
+too late for one boundary therefore remains coherent and pending for the next
+word; it is not mixed into a word already in progress.
+
+### TX acknowledgement crossing
+
+The acknowledgement is a single-bit toggle synchronized from the SPI
+change-edge domain back into `clk_i`. `tx_ready_o` reasserts only after the
+returned acknowledgement matches the source request toggle. It reports source
+mailbox capacity, not serializer idleness or guaranteed timing to an imminent
+SPI word boundary.
+
+### Underflow event crossing
+
+Each word boundary without an available TX word toggles an underflow event in
+the SPI change-edge domain. That single-bit toggle is synchronized into
+`clk_i`, where each observed change produces one `clk_i`-cycle
+`tx_underflow_o` pulse. The same no-alias event-rate requirement applies to
+successive underflow events.
+
+### First TX word exception
+
+The first TX word after selection is intentionally different from later
+mailbox transfers. Before selection there is no active SPI edge on which the
+ordinary request synchronizer can advance. The first word therefore uses a
+preselected/setup relationship to the accepted source mailbox rather than
+being treated as an ordinary synchronized request event.
+
+The integration must complete the first-word handshake before asserting
+`spi_ssel_i` and provide sufficient setup margin from the stable mailbox data
+and request state to selection and the first applicable SCK change/sample
+edges. Do not analyze the first word as though it had traversed the normal
+two-stage request synchronizer before use.
+
+## STA and implementation responsibilities
+
+The repository does not ship a generic SDC or XDC file. Clock, register, and
+pin names are synthesis-tool dependent, and an apparently portable constraint
+could silently select the wrong objects or mask a real path. The target
+integration must use its device and tool methodology to accomplish all of the
+following:
+
+- declare `clk_i` and `spi_sck_i` and constrain their asynchronous relationship
+  appropriately;
+- identify the single-bit synchronizer stages and preserve their CDC placement
+  intent, including the RTL `ASYNC_REG` attributes where the tool supports
+  them;
+- inspect synthesis, implementation, and structural CDC reports to confirm
+  that synchronizers were recognized and placed appropriately;
+- protect TX and RX bundled-data coherence with target-specific maximum-delay,
+  bus-skew, placement, or equivalent constraints where the implementation
+  methodology requires them;
+- constrain external MOSI, MISO, and SCK timing against the SPI controller and
+  board requirements for every supported mode;
+- account for slave-select assertion/deassertion timing and MISO output-enable
+  or tri-state timing, including shared-bus contention margins;
+- analyze recovery/removal and related asynchronous-control timing for reset
+  and deselection in the SCK-domain state;
+- review all unconstrained paths, unmatched constraints, exceptions, and CDC
+  waivers rather than relying on broad false-path coverage.
+
+Declaring the clocks asynchronous often changes how ordinary setup/hold paths
+are analyzed, but it does not remove the need to protect the physical coherence
+of bundled data or the first-word setup relationship. Likewise, protocol-held
+data must not be justified with a naive synchronous multicycle exception.
+
+Run the target flow's structural CDC analysis in addition to static timing
+analysis. Waive only crossings that have been matched to the structures and
+assumptions described above, with the target-specific rationale recorded at
+the integration level.
+
+See the normative public behavior and reset contract in the repository
+[`README.md`](../README.md).
