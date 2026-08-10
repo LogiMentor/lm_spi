@@ -493,7 +493,11 @@ begin
     end process proc_tx_registers;
   end generate gen_tx_change_falling;
 
-  proc_tx_gen : process(all)
+  proc_tx_gen : process(
+    spi_ssel_i, s_tx_started, s_tx_first_word,
+    s_tx_req_toggle, s_tx_ack_toggle, s_tx_req_d2,
+    s_di_reg, s_tx_data_reg, s_tx_cnt
+  )
     variable v_pending : boolean;
   begin
     s_spi_miso <= '0';
