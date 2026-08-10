@@ -7,6 +7,8 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+## 0.1.0 - 2026-08-10
+
 ### Added
 
 - Dependency-free, synthesizable VHDL SPI slave supporting modes 0-3,
