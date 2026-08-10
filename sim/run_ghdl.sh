@@ -5,46 +5,302 @@
 set -euo pipefail
 
 ghdl_bin=${GHDL:-ghdl}
-script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
-work_dir="$script_dir/work-ghdl-posix"
+timeout_seconds=120
+stop_time=1ms
+work_root=
+temp_root=
 
-mkdir -p "$work_dir"
-cd "$work_dir"
+usage() {
+  printf '%s\n' \
+    "Usage: run_ghdl.sh [--timeout-seconds <seconds>]" \
+    "                   [--stop-time <GHDL time>]" >&2
+}
 
-"$ghdl_bin" -a --std=08 "--workdir=$work_dir" \
-  "$repo_root/src/lm_spi_slave.vhd" \
-  "$script_dir/tb_lm_spi_slave_selfcheck.vhd"
-
-"$ghdl_bin" -e --std=08 "--workdir=$work_dir" \
-  tb_lm_spi_slave_selfcheck
-
-test_cases=(
-  "0 1 8 '0'"
-  "1 1 8 '0'"
-  "2 1 16 '0'"
-  "3 1 32 '0'"
-  "0 0 8 '0'"
-  "1 0 9 '0'"
-  "2 0 12 '1'"
-  "3 0 16 '1'"
-)
-
-for test_case in "${test_cases[@]}"; do
-  read -r mode direction width select_level <<< "$test_case"
-  printf 'Running mode=%s, direction=%s, width=%s, select=%s\n' \
-    "$mode" "$direction" "$width" "$select_level"
-
-  "$ghdl_bin" -r --std=08 "--workdir=$work_dir" \
-    tb_lm_spi_slave_selfcheck \
-    "-gg_mode=$mode" \
-    "-gg_shift_dir=$direction" \
-    "-gg_n=$width" \
-    "-gg_ssel_level=$select_level" \
-    --assert-level=error
+while (($# > 0)); do
+  case "$1" in
+    --timeout-seconds)
+      if (($# < 2)); then
+        usage
+        exit 2
+      fi
+      timeout_seconds=$2
+      shift 2
+      ;;
+    --stop-time)
+      if (($# < 2)); then
+        usage
+        exit 2
+      fi
+      stop_time=$2
+      shift 2
+      ;;
+    *)
+      usage
+      exit 2
+      ;;
+  esac
 done
 
-"$ghdl_bin" --synth --std=08 "--workdir=$work_dir" lm_spi_slave \
-  > /dev/null
+if [[ ! "$timeout_seconds" =~ ^[1-9][0-9]*$ ]]; then
+  printf '%s\n' "--timeout-seconds must be a positive integer." >&2
+  exit 2
+fi
+if [[ -z "$stop_time" ]]; then
+  printf '%s\n' "--stop-time must not be empty." >&2
+  exit 2
+fi
 
-printf '%s\n' "All lm_spi_slave tests and the GHDL synthesis check passed."
+for required_command in cat dirname grep mkdir mktemp rm timeout; do
+  if ! command -v "$required_command" >/dev/null 2>&1; then
+    printf "Required command '%s' was not found.\n" "$required_command" >&2
+    exit 3
+  fi
+done
+if ! command -v "$ghdl_bin" >/dev/null 2>&1; then
+  printf "GHDL command '%s' was not found.\n" "$ghdl_bin" >&2
+  exit 3
+fi
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
+if ! temp_root=$(CDPATH= cd -- "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P); then
+  printf '%s\n' "Unable to resolve the selected temporary directory." >&2
+  exit 3
+fi
+
+expected_work_prefix=$temp_root
+if [[ "$expected_work_prefix" != / ]]; then
+  expected_work_prefix+=/
+fi
+expected_work_prefix+=lm_spi-ghdl.
+
+if ! work_root=$(mktemp -d "${expected_work_prefix}XXXXXX"); then
+  printf '%s\n' "Unable to create the GHDL regression directory." >&2
+  exit 3
+fi
+
+rtl_93_work="$work_root/rtl-93"
+sim_08_work="$work_root/sim-08"
+rtl_path="$repo_root/src/lm_spi_slave.vhd"
+testbench_path="$script_dir/tb_lm_spi_slave.vhd"
+invalid_testbench_path="$script_dir/tb_lm_spi_slave_invalid.vhd"
+
+cleanup_path_is_safe() {
+  local work_suffix
+
+  if [[ -z "$work_root" ]] || [[ "$work_root" != /* ]]; then
+    return 1
+  fi
+  if [[ "$work_root" == / ]] ||
+     [[ "$work_root" == "$temp_root" ]] ||
+     [[ "$work_root" == "$repo_root" ]]; then
+    return 1
+  fi
+  case "$work_root" in
+    "$expected_work_prefix"*)
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  work_suffix=${work_root#"$expected_work_prefix"}
+  [[ -n "$work_suffix" && "$work_suffix" != */* ]]
+}
+
+cleanup() {
+  local regression_status=$?
+  local cleanup_status=0
+
+  if ! cleanup_path_is_safe; then
+    printf "Refusing to remove unexpected regression path: '%s'.\n" \
+      "${work_root:-<empty>}" >&2
+    cleanup_status=1
+  elif ! rm -rf -- "$work_root"; then
+    printf "Unable to remove regression directory: '%s'.\n" \
+      "$work_root" >&2
+    cleanup_status=1
+  fi
+
+  trap - EXIT
+  if ((regression_status != 0)); then
+    exit "$regression_status"
+  fi
+  exit "$cleanup_status"
+}
+trap cleanup EXIT
+
+mkdir -p -- "$rtl_93_work" "$sim_08_work"
+cd -- "$work_root"
+
+run_ghdl_capture() {
+  local description=$1
+  local output_file=$2
+  local echo_on_success=$3
+  local command_status
+  shift 3
+
+  if timeout --kill-after=5s "${timeout_seconds}s" \
+    "$ghdl_bin" "$@" >"$output_file" 2>&1; then
+    command_status=0
+  else
+    command_status=$?
+  fi
+
+  if [[ "$echo_on_success" == true ]] || ((command_status != 0)); then
+    cat -- "$output_file"
+  fi
+
+  if ((command_status == 124 || command_status == 137)); then
+    printf "%s exceeded the %s-second wall-clock timeout.\n" \
+      "$description" "$timeout_seconds" >&2
+  elif ((command_status != 0)); then
+    printf "%s failed with exit code %s.\n" \
+      "$description" "$command_status" >&2
+  fi
+  return "$command_status"
+}
+
+run_with_marker() {
+  local marker=$1
+  local output_file=$2
+  local description=$3
+  local marker_count=0
+  local output_line
+  local remainder
+  shift 3
+
+  run_ghdl_capture "$description" "$output_file" true "$@"
+  while IFS= read -r output_line || [[ -n "$output_line" ]]; do
+    remainder=$output_line
+    while [[ "$remainder" == *"$marker"* ]]; do
+      marker_count=$((marker_count + 1))
+      remainder=${remainder#*"$marker"}
+    done
+  done <"$output_file"
+  if [[ "$marker_count" != 1 ]]; then
+    printf 'Expected exactly one success marker: %s\n' "$marker" >&2
+    return 1
+  fi
+}
+
+run_expected_failure() {
+  local expected=$1
+  local output_file=$2
+  local description=$3
+  local command_status
+  shift 3
+
+  if timeout --kill-after=5s "${timeout_seconds}s" \
+    "$ghdl_bin" "$@" >"$output_file" 2>&1; then
+    command_status=0
+  else
+    command_status=$?
+  fi
+  cat -- "$output_file"
+
+  if ((command_status == 124 || command_status == 137)); then
+    printf "%s exceeded the %s-second wall-clock timeout.\n" \
+      "$description" "$timeout_seconds" >&2
+    return 1
+  fi
+  if ((command_status == 0)); then
+    printf '%s\n' "Invalid generic configuration was unexpectedly accepted." >&2
+    return 1
+  fi
+  if ! grep -F -- "$expected" "$output_file" >/dev/null; then
+    printf '%s\n' "Invalid generic check failed for an unexpected reason." >&2
+    return 1
+  fi
+
+  printf 'Expected failure confirmed: %s\n' "$expected"
+}
+
+run_ghdl_capture \
+  "GHDL version query" "$work_root/ghdl-version.txt" true --version
+
+run_ghdl_capture \
+  "VHDL-93 RTL analysis" "$work_root/rtl-93-analysis.txt" true \
+  -a --std=93 -Wall --warn-error "--workdir=$rtl_93_work" \
+  "$rtl_path"
+
+run_ghdl_capture \
+  "VHDL-93 synthesis" "$work_root/rtl-93-synthesis.txt" false \
+  --synth --std=93 "--workdir=$rtl_93_work" \
+  lm_spi_slave
+
+run_ghdl_capture \
+  "VHDL-2008 simulation analysis" \
+  "$work_root/sim-08-analysis.txt" true \
+  -a --std=08 "--workdir=$sim_08_work" \
+  "$rtl_path" "$testbench_path" "$invalid_testbench_path"
+run_ghdl_capture \
+  "VHDL-2008 testbench elaboration" \
+  "$work_root/sim-08-elaboration.txt" true \
+  -e --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave
+run_ghdl_capture \
+  "VHDL-2008 invalid-generic testbench elaboration" \
+  "$work_root/sim-08-invalid-elaboration.txt" true \
+  -e --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid
+
+test_cases=(
+  "0 true 8 '0'"
+  "1 true 8 '0'"
+  "2 true 16 '0'"
+  "3 true 32 '0'"
+  "0 false 8 '0'"
+  "1 false 9 '0'"
+  "2 false 12 '1'"
+  "3 false 16 '1'"
+)
+
+config_index=0
+for test_case in "${test_cases[@]}"; do
+  read -r mode msb_first data_width ssel_active_level <<<"$test_case"
+  printf 'Running mode=%s, msb_first=%s, width=%s, ssel_active_level=%s\n' \
+    "$mode" "$msb_first" "$data_width" "$ssel_active_level"
+  marker="PASS: mode=$mode, msb_first=$msb_first, width=$data_width, ssel_active_level=$ssel_active_level"
+  run_with_marker \
+    "$marker" \
+    "$work_root/simulation-$config_index.txt" \
+    "SPI simulation configuration $config_index" \
+    -r --std=08 "--workdir=$sim_08_work" \
+    tb_lm_spi_slave \
+    "-gg_mode=$mode" \
+    "-gg_msb_first=$msb_first" \
+    "-gg_data_width=$data_width" \
+    "-gg_ssel_active_level=$ssel_active_level" \
+    --assert-level=error \
+    "--stop-time=$stop_time"
+  config_index=$((config_index + 1))
+done
+
+run_expected_failure \
+  "SPI transfer width needs to be 8 bits minimum" \
+  "$work_root/invalid-data-width.txt" \
+  "invalid g_data_width simulation" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
+  -gg_test_case=0 --assert-level=error "--stop-time=$stop_time"
+
+run_expected_failure \
+  "g_cpol must be '0' or '1'" \
+  "$work_root/invalid-cpol.txt" \
+  "invalid g_cpol simulation" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
+  -gg_test_case=1 --assert-level=error "--stop-time=$stop_time"
+
+run_expected_failure \
+  "g_cpha must be '0' or '1'" \
+  "$work_root/invalid-cpha.txt" \
+  "invalid g_cpha simulation" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
+  -gg_test_case=2 --assert-level=error "--stop-time=$stop_time"
+
+run_expected_failure \
+  "g_ssel_active_level must be '0' or '1'" \
+  "$work_root/invalid-ssel-active-level.txt" \
+  "invalid g_ssel_active_level simulation" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
+  -gg_test_case=3 --assert-level=error "--stop-time=$stop_time"
+
+printf '%s\n' \
+  "VHDL-93 RTL analysis and synthesis, all eight SPI functional configurations, and four invalid-generic checks passed."

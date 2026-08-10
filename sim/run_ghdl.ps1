@@ -1,59 +1,862 @@
 # Copyright 2024-2026 LogiMentor Srl
 # SPDX-License-Identifier: Apache-2.0
 
+[CmdletBinding()]
 param(
-  [string]$Ghdl = "ghdl"
+  [string]$Ghdl = "ghdl",
+  [ValidateRange(1, 86400)]
+  [int]$TimeoutSeconds = 120,
+  [string]$StopTime = "1ms"
 )
 
 $ErrorActionPreference = "Stop"
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$workDir = Join-Path $PSScriptRoot "work-ghdl-windows"
+Set-StrictMode -Version 2.0
 
-New-Item -ItemType Directory -Path $workDir -Force | Out-Null
-Push-Location $workDir
-
-& $Ghdl -a --std=08 "--workdir=$workDir" `
-  (Join-Path $repoRoot "src/lm_spi_slave.vhd") `
-  (Join-Path $PSScriptRoot "tb_lm_spi_slave_selfcheck.vhd")
-if ($LASTEXITCODE -ne 0) {
-  exit $LASTEXITCODE
+if (-not $StopTime) {
+  throw "-StopTime must not be empty."
 }
 
-& $Ghdl -e --std=08 "--workdir=$workDir" tb_lm_spi_slave_selfcheck
-if ($LASTEXITCODE -ne 0) {
-  exit $LASTEXITCODE
+$ghdlCommand = Get-Command $Ghdl -CommandType Application `
+  -ErrorAction SilentlyContinue |
+  Select-Object -First 1
+if (-not $ghdlCommand) {
+  [Console]::Error.WriteLine("GHDL command '$Ghdl' was not found.")
+  exit 3
+}
+$ghdlPath = $ghdlCommand.Source
+
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
+$rtlPath = Join-Path $repoRoot "src\lm_spi_slave.vhd"
+$testbenchPath = Join-Path $repoRoot "sim\tb_lm_spi_slave.vhd"
+$invalidTestbenchPath = Join-Path $repoRoot "sim\tb_lm_spi_slave_invalid.vhd"
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$workRoot = Join-Path (
+  $tempRoot
+) ("lm_spi-ghdl-" + [guid]::NewGuid().ToString("N"))
+$rtl93Work = Join-Path $workRoot "rtl-93"
+$sim08Work = Join-Path $workRoot "sim-08"
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$locationPushed = $false
+$outputDrainTimeoutMilliseconds = 10000
+$recoveryTimeoutMilliseconds = 10000
+$processTerminationWaitMilliseconds = 2000
+
+function ConvertTo-ProcessArgument {
+  param(
+    [Parameter(Mandatory = $true)]
+    [AllowEmptyString()]
+    [string]$Value
+  )
+
+  if ($Value.Length -ne 0 -and $Value -notmatch '[\s"]') {
+    return $Value
+  }
+
+  $quoted = New-Object Text.StringBuilder
+  [void]$quoted.Append('"')
+  $backslashes = 0
+  for ($index = 0; $index -lt $Value.Length; $index++) {
+    $character = $Value[$index]
+    if ($character -eq '\') {
+      $backslashes++
+    }
+    elseif ($character -eq '"') {
+      [void]$quoted.Append("\" * (2 * $backslashes + 1))
+      [void]$quoted.Append('"')
+      $backslashes = 0
+    }
+    else {
+      [void]$quoted.Append("\" * $backslashes)
+      [void]$quoted.Append($character)
+      $backslashes = 0
+    }
+  }
+  [void]$quoted.Append("\" * (2 * $backslashes))
+  [void]$quoted.Append('"')
+  return $quoted.ToString()
 }
 
-$testCases = @(
-  @{ Mode = 0; Direction = 1; Width = 8;  Select = "'0'" },
-  @{ Mode = 1; Direction = 1; Width = 8;  Select = "'0'" },
-  @{ Mode = 2; Direction = 1; Width = 16; Select = "'0'" },
-  @{ Mode = 3; Direction = 1; Width = 32; Select = "'0'" },
-  @{ Mode = 0; Direction = 0; Width = 8;  Select = "'0'" },
-  @{ Mode = 1; Direction = 0; Width = 9;  Select = "'0'" },
-  @{ Mode = 2; Direction = 0; Width = 12; Select = "'1'" },
-  @{ Mode = 3; Direction = 0; Width = 16; Select = "'1'" }
-)
+function Write-GhdlOutput {
+  param(
+    [AllowEmptyString()]
+    [string]$StandardOutput,
+    [AllowEmptyString()]
+    [string]$StandardError
+  )
 
-foreach ($testCase in $testCases) {
-  Write-Host ("Running mode={0}, direction={1}, width={2}, select={3}" -f `
-    $testCase.Mode, $testCase.Direction, $testCase.Width, $testCase.Select)
-
-  & $Ghdl -r --std=08 "--workdir=$workDir" tb_lm_spi_slave_selfcheck `
-    "-gg_mode=$($testCase.Mode)" `
-    "-gg_shift_dir=$($testCase.Direction)" `
-    "-gg_n=$($testCase.Width)" `
-    "-gg_ssel_level=$($testCase.Select)" `
-    --assert-level=error
-  if ($LASTEXITCODE -ne 0) {
-    exit $LASTEXITCODE
+  if ($StandardOutput.Length -gt 0) {
+    [Console]::Out.Write($StandardOutput)
+  }
+  if ($StandardError.Length -gt 0) {
+    [Console]::Error.Write($StandardError)
   }
 }
 
-& $Ghdl --synth --std=08 "--workdir=$workDir" lm_spi_slave | Out-Null
-if ($LASTEXITCODE -ne 0) {
-  exit $LASTEXITCODE
+function Get-CombinedOutput {
+  param(
+    [Parameter(Mandatory = $true)]
+    [PSCustomObject]$Result
+  )
+
+  $text = $Result.StandardOutput
+  if ($Result.StandardError.Length -gt 0) {
+    if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) {
+      $text += "`n"
+    }
+    $text += $Result.StandardError
+  }
+  return $text
 }
 
-Pop-Location
-Write-Host "All lm_spi_slave tests and the GHDL synthesis check passed."
+function Test-GhdlExecutableUnderWorkRoot {
+  param(
+    [Parameter(Mandatory = $true)]
+    [AllowEmptyString()]
+    [string]$ExecutablePath,
+
+    [Parameter(Mandatory = $true)]
+    [AllowEmptyString()]
+    [string]$OwnedWorkRoot
+  )
+
+  if ([string]::IsNullOrWhiteSpace($ExecutablePath) -or
+      [string]::IsNullOrWhiteSpace($OwnedWorkRoot) -or
+      -not [IO.Path]::IsPathRooted($ExecutablePath) -or
+      -not [IO.Path]::IsPathRooted($OwnedWorkRoot)) {
+    return $false
+  }
+
+  $comparison = [StringComparison]::Ordinal
+  if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    $comparison = [StringComparison]::OrdinalIgnoreCase
+  }
+  try {
+    $executableInputRoot = [IO.Path]::GetPathRoot($ExecutablePath)
+    $ownedInputRoot = [IO.Path]::GetPathRoot($OwnedWorkRoot)
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and
+        ($executableInputRoot.EndsWith(":") -or
+         $ownedInputRoot.EndsWith(":") -or
+         $executableInputRoot -eq [IO.Path]::DirectorySeparatorChar -or
+         $ownedInputRoot -eq [IO.Path]::DirectorySeparatorChar)) {
+      return $false
+    }
+    $executable = [IO.Path]::GetFullPath($ExecutablePath)
+    $rootPath = [IO.Path]::GetFullPath($OwnedWorkRoot)
+    $executableRoot = [IO.Path]::GetPathRoot($executable).TrimEnd(
+      [IO.Path]::DirectorySeparatorChar,
+      [IO.Path]::AltDirectorySeparatorChar
+    )
+    $rootVolume = [IO.Path]::GetPathRoot($rootPath).TrimEnd(
+      [IO.Path]::DirectorySeparatorChar,
+      [IO.Path]::AltDirectorySeparatorChar
+    )
+    $executable = $executable.TrimEnd(
+      [IO.Path]::DirectorySeparatorChar,
+      [IO.Path]::AltDirectorySeparatorChar
+    )
+    $root = $rootPath.TrimEnd(
+      [IO.Path]::DirectorySeparatorChar,
+      [IO.Path]::AltDirectorySeparatorChar
+    )
+  }
+  catch {
+    return $false
+  }
+
+  if ($root.Length -eq 0 -or $executable.Length -eq 0 -or
+      $root.Equals($rootVolume, $comparison) -or
+      $executable.Equals($executableRoot, $comparison)) {
+    return $false
+  }
+  return $executable.StartsWith(
+    $root + [IO.Path]::DirectorySeparatorChar,
+    $comparison
+  )
+}
+
+function Get-GhdlOwnedProcesses {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string]$OwnedWorkRoot
+  )
+
+  $owned = New-Object 'Collections.Generic.List[Diagnostics.Process]'
+  foreach ($candidate in [Diagnostics.Process]::GetProcesses()) {
+    $keep = $false
+    try {
+      if (-not $candidate.HasExited -and
+          (Test-GhdlExecutableUnderWorkRoot `
+            -ExecutablePath $candidate.MainModule.FileName `
+            -OwnedWorkRoot $OwnedWorkRoot)) {
+        $owned.Add($candidate)
+        $keep = $true
+      }
+    }
+    catch {
+      # Access denial and exit races are benign during failure cleanup.
+    }
+    finally {
+      if (-not $keep) {
+        $candidate.Dispose()
+      }
+    }
+  }
+  return $owned.ToArray()
+}
+
+function Stop-GhdlSingleProcess {
+  param(
+    [Parameter(Mandatory = $true)]
+    [Diagnostics.Process]$Process,
+
+    [Parameter(Mandatory = $true)]
+    [string]$Description,
+
+    [Parameter(Mandatory = $true)]
+    [int]$WaitMilliseconds
+  )
+
+  try {
+    if ($Process.HasExited) {
+      return $null
+    }
+    $Process.Kill()
+    if (-not $Process.WaitForExit([Math]::Max(0, $WaitMilliseconds))) {
+      return "${Description} remained alive after termination was requested."
+    }
+  }
+  catch [InvalidOperationException] {
+    return $null
+  }
+  catch {
+    try {
+      if ($Process.HasExited) {
+        return $null
+      }
+    }
+    catch [InvalidOperationException] {
+      return $null
+    }
+    catch {
+      # Preserve the original error below.
+    }
+    return "Unable to terminate ${Description}: $($_.Exception.Message)"
+  }
+  return $null
+}
+
+function Stop-GhdlInvocationProcesses {
+  param(
+    [Parameter(Mandatory = $true)]
+    [Diagnostics.Process]$LauncherProcess,
+
+    [Parameter(Mandatory = $true)]
+    [string]$OwnedWorkRoot,
+
+    [int]$CleanupTimeoutMilliseconds = 10000,
+
+    [int]$ProcessWaitMilliseconds = 2000
+  )
+
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  $finalIssues = @()
+  for ($pass = 0; $pass -lt 2; $pass++) {
+    $remaining = [Math]::Max(
+      0,
+      $CleanupTimeoutMilliseconds - [int]$watch.ElapsedMilliseconds
+    )
+    $launcherIssue = Stop-GhdlSingleProcess `
+      -Process $LauncherProcess `
+      -Description "GHDL launcher process $($LauncherProcess.Id)" `
+      -WaitMilliseconds ([Math]::Min($ProcessWaitMilliseconds, $remaining))
+    $passIssues = @()
+    $ownedProcesses = @(Get-GhdlOwnedProcesses `
+      -OwnedWorkRoot $OwnedWorkRoot)
+    foreach ($ownedProcess in $ownedProcesses) {
+      try {
+        $remaining = [Math]::Max(
+          0,
+          $CleanupTimeoutMilliseconds - [int]$watch.ElapsedMilliseconds
+        )
+        $issue = Stop-GhdlSingleProcess `
+          -Process $ownedProcess `
+          -Description "owned process $($ownedProcess.Id)" `
+          -WaitMilliseconds ([Math]::Min(
+            $ProcessWaitMilliseconds,
+            $remaining
+          ))
+        if ($null -ne $issue) {
+          $passIssues += $issue
+        }
+      }
+      finally {
+        $ownedProcess.Dispose()
+      }
+    }
+    if ($pass -eq 1) {
+      if ($null -ne $launcherIssue) {
+        $finalIssues += $launcherIssue
+      }
+      $finalIssues += $passIssues
+    }
+    elseif ($watch.ElapsedMilliseconds -lt $CleanupTimeoutMilliseconds) {
+      Start-Sleep -Milliseconds 50
+    }
+  }
+  return @($finalIssues | Select-Object -Unique)
+}
+
+function Wait-GhdlOutputTasks {
+  param(
+    [Parameter(Mandatory = $true)]
+    [Threading.Tasks.Task]$StandardOutputTask,
+
+    [Parameter(Mandatory = $true)]
+    [Threading.Tasks.Task]$StandardErrorTask,
+
+    [Parameter(Mandatory = $true)]
+    [int]$TimeoutMilliseconds
+  )
+
+  if ($TimeoutMilliseconds -le 0) {
+    return
+  }
+  try {
+    [void][Threading.Tasks.Task]::WaitAll(
+      [Threading.Tasks.Task[]]@($StandardOutputTask, $StandardErrorTask),
+      $TimeoutMilliseconds
+    )
+  }
+  catch [AggregateException] {
+    # The caller classifies terminal states without an unbounded result read.
+  }
+}
+
+function Get-GhdlOutputTaskIssues {
+  param(
+    [Parameter(Mandatory = $true)]
+    [Threading.Tasks.Task]$StandardOutputTask,
+
+    [Parameter(Mandatory = $true)]
+    [Threading.Tasks.Task]$StandardErrorTask
+  )
+
+  $issues = @()
+  foreach ($entry in @(
+    @{ Name = "stdout"; Task = $StandardOutputTask },
+    @{ Name = "stderr"; Task = $StandardErrorTask }
+  )) {
+    if ($entry.Task.Status -eq [Threading.Tasks.TaskStatus]::Faulted) {
+      $messages = @(
+        $entry.Task.Exception.Flatten().InnerExceptions |
+          ForEach-Object { $_.Message }
+      )
+      $issues += (
+        "Redirected $($entry.Name) collection faulted: " +
+        ($messages -join "; ")
+      )
+    }
+    elseif ($entry.Task.Status -eq [Threading.Tasks.TaskStatus]::Canceled) {
+      $issues += "Redirected $($entry.Name) collection was canceled."
+    }
+    elseif (
+      $entry.Task.Status -ne [Threading.Tasks.TaskStatus]::RanToCompletion
+    ) {
+      $issues += "Redirected $($entry.Name) collection remained incomplete."
+    }
+  }
+  return $issues
+}
+
+function Get-GhdlCompletedOutput {
+  param(
+    [Parameter(Mandatory = $true)]
+    [Threading.Tasks.Task[string]]$Task
+  )
+
+  if ($Task.Status -ne [Threading.Tasks.TaskStatus]::RanToCompletion) {
+    return ""
+  }
+  return $Task.GetAwaiter().GetResult()
+}
+
+function Invoke-GhdlProcess {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments,
+    [Parameter(Mandatory = $true)]
+    [string]$Description
+  )
+
+  $startInfo = New-Object Diagnostics.ProcessStartInfo
+  $startInfo.FileName = $ghdlPath
+  $startInfo.WorkingDirectory = $workRoot
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.RedirectStandardError = $true
+
+  if ($null -ne $startInfo.PSObject.Properties["ArgumentList"]) {
+    foreach ($argument in $Arguments) {
+      [void]$startInfo.ArgumentList.Add($argument)
+    }
+  }
+  else {
+    $startInfo.Arguments = (
+      $Arguments | ForEach-Object { ConvertTo-ProcessArgument $_ }
+    ) -join " "
+  }
+
+  $launcher = New-Object Diagnostics.Process
+  $launcher.StartInfo = $startInfo
+  $started = $false
+  $standardOutputTask = $null
+  $standardErrorTask = $null
+  $primaryFailure = $null
+  $recoveryRequired = $false
+  $cleanupIssues = @()
+  $result = $null
+  $timeoutMilliseconds = [int]($TimeoutSeconds * 1000)
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+
+  try {
+    try {
+      if (-not $launcher.Start()) {
+        throw "Unable to start $Description."
+      }
+      $started = $true
+      $standardOutputTask = $launcher.StandardOutput.ReadToEndAsync()
+      $standardErrorTask = $launcher.StandardError.ReadToEndAsync()
+      $remaining = [Math]::Max(
+        0,
+        $timeoutMilliseconds - [int]$watch.ElapsedMilliseconds
+      )
+      if (-not $launcher.WaitForExit($remaining)) {
+        $recoveryRequired = $true
+        $primaryFailure = (
+          "$Description exceeded the " +
+          "$TimeoutSeconds-second wall-clock timeout."
+        )
+      }
+      else {
+        $remaining = [Math]::Max(
+          0,
+          $timeoutMilliseconds - [int]$watch.ElapsedMilliseconds
+        )
+        $drainWaitMilliseconds = [Math]::Min(
+          $remaining,
+          $outputDrainTimeoutMilliseconds
+        )
+        Wait-GhdlOutputTasks `
+          $standardOutputTask $standardErrorTask $drainWaitMilliseconds
+        $outputIssues = @(Get-GhdlOutputTaskIssues `
+          $standardOutputTask $standardErrorTask)
+        if ($outputIssues.Count -gt 0) {
+          $recoveryRequired = $true
+          $primaryFailure = (
+            "$Description redirected output did not close within the " +
+            "$drainWaitMilliseconds-ms bounded post-exit drain grace."
+          )
+        }
+        else {
+          $result = [PSCustomObject]@{
+            ExitCode = $launcher.ExitCode
+            StandardOutput = Get-GhdlCompletedOutput $standardOutputTask
+            StandardError = Get-GhdlCompletedOutput $standardErrorTask
+          }
+        }
+      }
+    }
+    catch {
+      if ($null -eq $primaryFailure) {
+        $primaryFailure = $_.Exception.Message
+      }
+    }
+
+    if ($null -ne $primaryFailure) {
+      if ($started) {
+        if ($recoveryRequired) {
+          try {
+            $cleanupIssues += @(Stop-GhdlInvocationProcesses `
+              -LauncherProcess $launcher `
+              -OwnedWorkRoot $workRoot `
+              -CleanupTimeoutMilliseconds $recoveryTimeoutMilliseconds `
+              -ProcessWaitMilliseconds $processTerminationWaitMilliseconds)
+          }
+          catch {
+            $cleanupIssues += "Process cleanup failed: $($_.Exception.Message)"
+          }
+        }
+        else {
+          $launcherIssue = Stop-GhdlSingleProcess `
+            -Process $launcher `
+            -Description "GHDL launcher process $($launcher.Id)" `
+            -WaitMilliseconds $processTerminationWaitMilliseconds
+          if ($null -ne $launcherIssue) {
+            $cleanupIssues += $launcherIssue
+          }
+        }
+      }
+      if (($null -ne $standardOutputTask) -and
+          ($null -ne $standardErrorTask)) {
+        Wait-GhdlOutputTasks `
+          $standardOutputTask `
+          $standardErrorTask `
+          $outputDrainTimeoutMilliseconds
+        $standardOutput = Get-GhdlCompletedOutput $standardOutputTask
+        $standardError = Get-GhdlCompletedOutput $standardErrorTask
+        Write-GhdlOutput `
+          -StandardOutput $standardOutput `
+          -StandardError $standardError
+        $cleanupIssues += @(Get-GhdlOutputTaskIssues `
+          $standardOutputTask $standardErrorTask)
+      }
+      $cleanupIssues = @($cleanupIssues | Select-Object -Unique)
+      if ($cleanupIssues.Count -gt 0) {
+        $primaryFailure += " Cleanup/output details: " + (
+          $cleanupIssues -join " "
+        )
+      }
+      throw $primaryFailure
+    }
+    return $result
+  }
+  finally {
+    $watch.Stop()
+    $launcher.Dispose()
+  }
+}
+
+function Invoke-GhdlChecked {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments,
+    [Parameter(Mandatory = $true)]
+    [string]$Description
+  )
+
+  $result = Invoke-GhdlProcess `
+    -Arguments $Arguments `
+    -Description $Description
+  Write-GhdlOutput `
+    -StandardOutput $result.StandardOutput `
+    -StandardError $result.StandardError
+  if ($result.ExitCode -ne 0) {
+    throw "$Description failed with exit code $($result.ExitCode)."
+  }
+  return $result
+}
+
+function Invoke-GhdlSynthesisChecked {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments,
+    [Parameter(Mandatory = $true)]
+    [string]$Description,
+    [Parameter(Mandatory = $true)]
+    [string]$OutputFile
+  )
+
+  $result = Invoke-GhdlProcess `
+    -Arguments $Arguments `
+    -Description $Description
+  [IO.File]::WriteAllText(
+    $OutputFile,
+    $result.StandardOutput,
+    $utf8NoBom
+  )
+  if ($result.StandardError.Length -gt 0) {
+    [Console]::Error.Write($result.StandardError)
+  }
+  if ($result.ExitCode -ne 0) {
+    if ($result.StandardOutput.Length -gt 0) {
+      [Console]::Out.Write($result.StandardOutput)
+    }
+    throw "$Description failed with exit code $($result.ExitCode)."
+  }
+}
+
+function Invoke-GhdlWithMarker {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments,
+    [Parameter(Mandatory = $true)]
+    [string]$Description,
+    [Parameter(Mandatory = $true)]
+    [string]$Marker,
+    [Parameter(Mandatory = $true)]
+    [string]$OutputFile
+  )
+
+  $result = Invoke-GhdlProcess `
+    -Arguments $Arguments `
+    -Description $Description
+  $text = Get-CombinedOutput -Result $result
+  [IO.File]::WriteAllText($OutputFile, $text, $utf8NoBom)
+  Write-GhdlOutput `
+    -StandardOutput $result.StandardOutput `
+    -StandardError $result.StandardError
+
+  if ($result.ExitCode -ne 0) {
+    throw "$Description failed with exit code $($result.ExitCode)."
+  }
+  $markerCount = [regex]::Matches(
+    $text,
+    [regex]::Escape($Marker)
+  ).Count
+  if ($markerCount -ne 1) {
+    throw "Expected exactly one success marker: $Marker"
+  }
+}
+
+function Invoke-GhdlExpectedFailure {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments,
+    [Parameter(Mandatory = $true)]
+    [string]$Description,
+    [Parameter(Mandatory = $true)]
+    [string]$Expected,
+    [Parameter(Mandatory = $true)]
+    [string]$OutputFile
+  )
+
+  $result = Invoke-GhdlProcess `
+    -Arguments $Arguments `
+    -Description $Description
+  $text = Get-CombinedOutput -Result $result
+  [IO.File]::WriteAllText($OutputFile, $text, $utf8NoBom)
+  Write-GhdlOutput `
+    -StandardOutput $result.StandardOutput `
+    -StandardError $result.StandardError
+
+  if ($result.ExitCode -eq 0) {
+    throw "Invalid generic configuration was unexpectedly accepted."
+  }
+  if (-not $text.Contains($Expected)) {
+    throw "Invalid generic check failed for an unexpected reason."
+  }
+
+  Write-Host "Expected failure confirmed: $Expected"
+}
+
+$runnerFailure = $null
+$workspaceCleanupIssues = @()
+try {
+  [void](New-Item -ItemType Directory -Path $rtl93Work -Force)
+  [void](New-Item -ItemType Directory -Path $sim08Work -Force)
+  Push-Location $workRoot
+  $locationPushed = $true
+
+  [void](Invoke-GhdlChecked `
+    -Description "GHDL version query" `
+    -Arguments @("--version"))
+
+  [void](Invoke-GhdlChecked `
+    -Description "VHDL-93 RTL analysis" `
+    -Arguments @(
+      "-a",
+      "--std=93",
+      "-Wall",
+      "--warn-error",
+      "--workdir=$rtl93Work",
+      $rtlPath
+    ))
+
+  Invoke-GhdlSynthesisChecked `
+    -Description "VHDL-93 synthesis" `
+    -OutputFile (Join-Path $workRoot "rtl-93-synthesis.txt") `
+    -Arguments @(
+      "--synth",
+      "--std=93",
+      "--workdir=$rtl93Work",
+      "lm_spi_slave"
+    )
+
+  [void](Invoke-GhdlChecked `
+    -Description "VHDL-2008 simulation analysis" `
+    -Arguments @(
+      "-a",
+      "--std=08",
+      "--workdir=$sim08Work",
+      $rtlPath,
+      $testbenchPath,
+      $invalidTestbenchPath
+    ))
+  [void](Invoke-GhdlChecked `
+    -Description "VHDL-2008 testbench elaboration" `
+    -Arguments @(
+      "-e",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave"
+    ))
+  [void](Invoke-GhdlChecked `
+    -Description "VHDL-2008 invalid-generic testbench elaboration" `
+    -Arguments @(
+      "-e",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid"
+    ))
+
+  $testCases = @(
+    @{ Mode = 0; MsbFirst = "true";  DataWidth = 8;  ActiveLevel = "'0'" },
+    @{ Mode = 1; MsbFirst = "true";  DataWidth = 8;  ActiveLevel = "'0'" },
+    @{ Mode = 2; MsbFirst = "true";  DataWidth = 16; ActiveLevel = "'0'" },
+    @{ Mode = 3; MsbFirst = "true";  DataWidth = 32; ActiveLevel = "'0'" },
+    @{ Mode = 0; MsbFirst = "false"; DataWidth = 8;  ActiveLevel = "'0'" },
+    @{ Mode = 1; MsbFirst = "false"; DataWidth = 9;  ActiveLevel = "'0'" },
+    @{ Mode = 2; MsbFirst = "false"; DataWidth = 12; ActiveLevel = "'1'" },
+    @{ Mode = 3; MsbFirst = "false"; DataWidth = 16; ActiveLevel = "'1'" }
+  )
+
+  for ($index = 0; $index -lt $testCases.Count; $index++) {
+    $testCase = $testCases[$index]
+    Write-Host (
+      "Running mode={0}, msb_first={1}, width={2}, ssel_active_level={3}" -f
+        $testCase.Mode,
+        $testCase.MsbFirst,
+        $testCase.DataWidth,
+        $testCase.ActiveLevel
+    )
+    $marker = (
+      "PASS: mode=$($testCase.Mode), " +
+      "msb_first=$($testCase.MsbFirst), " +
+      "width=$($testCase.DataWidth), " +
+      "ssel_active_level=$($testCase.ActiveLevel)"
+    )
+    Invoke-GhdlWithMarker `
+      -Description "SPI simulation configuration $index" `
+      -Marker $marker `
+      -OutputFile (Join-Path $workRoot "simulation-$index.txt") `
+      -Arguments @(
+        "-r",
+        "--std=08",
+        "--workdir=$sim08Work",
+        "tb_lm_spi_slave",
+        "-gg_mode=$($testCase.Mode)",
+        "-gg_msb_first=$($testCase.MsbFirst)",
+        "-gg_data_width=$($testCase.DataWidth)",
+        "-gg_ssel_active_level=$($testCase.ActiveLevel)",
+        "--assert-level=error",
+        "--stop-time=$StopTime"
+      )
+  }
+
+  Invoke-GhdlExpectedFailure `
+    -Description "invalid g_data_width simulation" `
+    -Expected "SPI transfer width needs to be 8 bits minimum" `
+    -OutputFile (Join-Path $workRoot "invalid-data-width.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid",
+      "-gg_test_case=0",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
+
+  Invoke-GhdlExpectedFailure `
+    -Description "invalid g_cpol simulation" `
+    -Expected "g_cpol must be '0' or '1'" `
+    -OutputFile (Join-Path $workRoot "invalid-cpol.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid",
+      "-gg_test_case=1",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
+
+  Invoke-GhdlExpectedFailure `
+    -Description "invalid g_cpha simulation" `
+    -Expected "g_cpha must be '0' or '1'" `
+    -OutputFile (Join-Path $workRoot "invalid-cpha.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid",
+      "-gg_test_case=2",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
+
+  Invoke-GhdlExpectedFailure `
+    -Description "invalid g_ssel_active_level simulation" `
+    -Expected "g_ssel_active_level must be '0' or '1'" `
+    -OutputFile (Join-Path $workRoot "invalid-ssel-active-level.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid",
+      "-gg_test_case=3",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
+}
+catch {
+  $runnerFailure = $_.Exception.Message
+}
+finally {
+  if ($locationPushed) {
+    try {
+      Pop-Location
+    }
+    catch {
+      $workspaceCleanupIssues += (
+        "Unable to restore the previous location: $($_.Exception.Message)"
+      )
+    }
+  }
+
+  try {
+    $resolvedWorkRoot = [IO.Path]::GetFullPath($workRoot)
+    $resolvedTempRoot = [IO.Path]::GetFullPath($tempRoot)
+    $tempPrefix = $resolvedTempRoot.TrimEnd(
+      [IO.Path]::DirectorySeparatorChar,
+      [IO.Path]::AltDirectorySeparatorChar
+    ) + [IO.Path]::DirectorySeparatorChar
+    $workLeaf = [IO.Path]::GetFileName($resolvedWorkRoot)
+    if (-not $resolvedWorkRoot.StartsWith(
+      $tempPrefix,
+      [StringComparison]::OrdinalIgnoreCase
+    ) -or -not $workLeaf.StartsWith(
+      "lm_spi-ghdl-",
+      [StringComparison]::Ordinal
+    )) {
+      throw "Refusing to remove an unexpected regression path."
+    }
+    if ([IO.Directory]::Exists($resolvedWorkRoot)) {
+      Remove-Item -LiteralPath $resolvedWorkRoot -Recurse -Force
+    }
+  }
+  catch {
+    $workspaceCleanupIssues += $_.Exception.Message
+  }
+}
+
+if ($null -ne $runnerFailure) {
+  if ($workspaceCleanupIssues.Count -gt 0) {
+    $runnerFailure += " Workspace cleanup details: " + (
+      ($workspaceCleanupIssues | Select-Object -Unique) -join " "
+    )
+  }
+  throw $runnerFailure
+}
+if ($workspaceCleanupIssues.Count -gt 0) {
+  throw "Workspace cleanup failed: " + (
+    ($workspaceCleanupIssues | Select-Object -Unique) -join " "
+  )
+}
+
+Write-Host (
+  "VHDL-93 RTL analysis and synthesis, all eight SPI functional " +
+  "configurations, and four invalid-generic checks passed."
+)
+exit 0

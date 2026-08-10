@@ -1,14 +1,24 @@
-#!/bin/sh
+#!/usr/bin/env sh
+
 set -eu
 
-repo_root=$(git rev-parse --show-toplevel)
-shell_checker="$repo_root/tools/check_public_hygiene.sh"
-ps_checker="$repo_root/tools/check_public_hygiene.ps1"
+if [ "$#" -ne 1 ] || [ -z "${1-}" ]; then
+  printf 'Usage: %s <commit-message-file>\n' "$0" >&2
+  exit 2
+fi
+
+hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if ! repo_root=$(git -C "$hook_dir" rev-parse --show-toplevel 2>/dev/null); then
+  printf '%s\n' "Unable to resolve the repository root for the commit-msg hook." >&2
+  exit 3
+fi
+
+shell_checker="$repo_root/tools/check_repo_hygiene.sh"
+ps_checker="$repo_root/tools/check_repo_hygiene.ps1"
 message_file=$1
 
 if command -v bash >/dev/null 2>&1; then
-  exec bash "$shell_checker" --mode CommitMessage \
-    --commit-message-file "$message_file"
+  exec bash "$shell_checker" --commit-message-file "$message_file"
 fi
 
 if command -v pwsh >/dev/null 2>&1; then
@@ -22,5 +32,5 @@ if command -v powershell.exe >/dev/null 2>&1; then
     -CommitMessageFile "$message_file"
 fi
 
-echo "Bash or PowerShell is required to run the repository checks." >&2
+printf '%s\n' "Bash or PowerShell is required to validate the commit message." >&2
 exit 1
