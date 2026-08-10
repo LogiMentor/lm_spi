@@ -206,22 +206,22 @@ run_ghdl_capture \
   -e --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_selfcheck
 
 test_cases=(
-  "0 1 8 '0'"
-  "1 1 8 '0'"
-  "2 1 16 '0'"
-  "3 1 32 '0'"
-  "0 0 8 '0'"
-  "1 0 9 '0'"
-  "2 0 12 '1'"
-  "3 0 16 '1'"
+  "0 true 8 '0'"
+  "1 true 8 '0'"
+  "2 true 16 '0'"
+  "3 true 32 '0'"
+  "0 false 8 '0'"
+  "1 false 9 '0'"
+  "2 false 12 '1'"
+  "3 false 16 '1'"
 )
 
 config_index=0
 for test_case in "${test_cases[@]}"; do
-  read -r mode direction width select_level <<<"$test_case"
-  printf 'Running mode=%s, direction=%s, width=%s, select=%s\n' \
-    "$mode" "$direction" "$width" "$select_level"
-  marker="PASS: mode=$mode, shift_dir=$direction, width=$width, ssel_level=$select_level"
+  read -r mode msb_first data_width ssel_active_level <<<"$test_case"
+  printf 'Running mode=%s, msb_first=%s, width=%s, ssel_active_level=%s\n' \
+    "$mode" "$msb_first" "$data_width" "$ssel_active_level"
+  marker="PASS: mode=$mode, msb_first=$msb_first, width=$data_width, ssel_active_level=$ssel_active_level"
   run_with_marker \
     "$marker" \
     "$work_root/simulation-$config_index.txt" \
@@ -229,9 +229,9 @@ for test_case in "${test_cases[@]}"; do
     -r --std=08 "--workdir=$sim_08_work" \
     tb_lm_spi_slave_selfcheck \
     "-gg_mode=$mode" \
-    "-gg_shift_dir=$direction" \
-    "-gg_n=$width" \
-    "-gg_ssel_level=$select_level" \
+    "-gg_msb_first=$msb_first" \
+    "-gg_data_width=$data_width" \
+    "-gg_ssel_active_level=$ssel_active_level" \
     --assert-level=error \
     "--stop-time=$stop_time"
   config_index=$((config_index + 1))

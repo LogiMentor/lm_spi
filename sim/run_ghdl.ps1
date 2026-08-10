@@ -660,30 +660,30 @@ try {
     ))
 
   $testCases = @(
-    @{ Mode = 0; Direction = 1; Width = 8;  Select = "'0'" },
-    @{ Mode = 1; Direction = 1; Width = 8;  Select = "'0'" },
-    @{ Mode = 2; Direction = 1; Width = 16; Select = "'0'" },
-    @{ Mode = 3; Direction = 1; Width = 32; Select = "'0'" },
-    @{ Mode = 0; Direction = 0; Width = 8;  Select = "'0'" },
-    @{ Mode = 1; Direction = 0; Width = 9;  Select = "'0'" },
-    @{ Mode = 2; Direction = 0; Width = 12; Select = "'1'" },
-    @{ Mode = 3; Direction = 0; Width = 16; Select = "'1'" }
+    @{ Mode = 0; MsbFirst = "true";  DataWidth = 8;  ActiveLevel = "'0'" },
+    @{ Mode = 1; MsbFirst = "true";  DataWidth = 8;  ActiveLevel = "'0'" },
+    @{ Mode = 2; MsbFirst = "true";  DataWidth = 16; ActiveLevel = "'0'" },
+    @{ Mode = 3; MsbFirst = "true";  DataWidth = 32; ActiveLevel = "'0'" },
+    @{ Mode = 0; MsbFirst = "false"; DataWidth = 8;  ActiveLevel = "'0'" },
+    @{ Mode = 1; MsbFirst = "false"; DataWidth = 9;  ActiveLevel = "'0'" },
+    @{ Mode = 2; MsbFirst = "false"; DataWidth = 12; ActiveLevel = "'1'" },
+    @{ Mode = 3; MsbFirst = "false"; DataWidth = 16; ActiveLevel = "'1'" }
   )
 
   for ($index = 0; $index -lt $testCases.Count; $index++) {
     $testCase = $testCases[$index]
     Write-Host (
-      "Running mode={0}, direction={1}, width={2}, select={3}" -f
+      "Running mode={0}, msb_first={1}, width={2}, ssel_active_level={3}" -f
         $testCase.Mode,
-        $testCase.Direction,
-        $testCase.Width,
-        $testCase.Select
+        $testCase.MsbFirst,
+        $testCase.DataWidth,
+        $testCase.ActiveLevel
     )
     $marker = (
       "PASS: mode=$($testCase.Mode), " +
-      "shift_dir=$($testCase.Direction), " +
-      "width=$($testCase.Width), " +
-      "ssel_level=$($testCase.Select)"
+      "msb_first=$($testCase.MsbFirst), " +
+      "width=$($testCase.DataWidth), " +
+      "ssel_active_level=$($testCase.ActiveLevel)"
     )
     Invoke-GhdlWithMarker `
       -Description "SPI simulation configuration $index" `
@@ -695,9 +695,9 @@ try {
         "--workdir=$sim08Work",
         "tb_lm_spi_slave_selfcheck",
         "-gg_mode=$($testCase.Mode)",
-        "-gg_shift_dir=$($testCase.Direction)",
-        "-gg_n=$($testCase.Width)",
-        "-gg_ssel_level=$($testCase.Select)",
+        "-gg_msb_first=$($testCase.MsbFirst)",
+        "-gg_data_width=$($testCase.DataWidth)",
+        "-gg_ssel_active_level=$($testCase.ActiveLevel)",
         "--assert-level=error",
         "--stop-time=$StopTime"
       )

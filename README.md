@@ -41,7 +41,7 @@ The regression covers all four SPI modes, both bit orders, both slave-select
 polarities, multiple word widths, reset behavior, immediate slave deselection,
 continuous words with distinct TX data, TX refill while a word is shifting,
 late-refill behavior without torn words, TX underflow, the
-`ready_o`/`wren_i` handshake, and MISO bus release.
+`tx_ready_o`/`tx_valid_i` handshake, and MISO bus release.
 
 # Development
 
@@ -66,14 +66,14 @@ the complete GHDL regression and synthesis check.
 
 - `clk_i` must be faster than `spi_sck_i`. Completed RX words cross into the
   system domain through a toggle synchronizer, so received data and
-  `do_valid_o` do not depend on how soon slave select is released.
+  `rx_valid_o` do not depend on how soon slave select is released.
 - The TX input is a valid/ready-style one-entry mailbox. A word is accepted on
-  a rising `clk_i` edge when `wren_i` and `ready_o` are both high. The producer
-  may hold `wren_i` and `di_i` stable until that handshake occurs. Writes
-  presented while `ready_o` is low are ignored.
+  a rising `clk_i` edge when `tx_valid_i` and `tx_ready_o` are both high. The
+  producer may hold `tx_valid_i` and `tx_data_i` stable until that handshake
+  occurs. Writes presented while `tx_ready_o` is low are ignored.
 - The first TX word must be accepted before slave select is asserted. While
-  that word is shifting, `ready_o` reasserts and an external FIFO may queue the
-  next word. The mailbox data remains stable until the SPI clock domain has
+  that word is shifting, `tx_ready_o` reasserts and an external FIFO may queue
+  the next word. The mailbox data remains stable until the SPI clock domain has
   captured it, so continuous transfers do not cross an unsynchronized changing
   multi-bit bus.
 - For a gap-free continuous transfer, queue each following word early enough

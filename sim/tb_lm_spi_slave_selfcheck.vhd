@@ -14,10 +14,10 @@ use std.env.all;
 
 entity tb_lm_spi_slave_selfcheck is
   generic (
-    g_mode       : natural range 0 to 3 := 0;
-    g_shift_dir  : natural range 0 to 1 := 1;
-    g_n          : positive             := 8;
-    g_ssel_level : std_logic            := '0'
+    g_mode              : natural range 0 to 3 := 0;
+    g_msb_first         : boolean                := true;
+    g_data_width        : positive               := 8;
+    g_ssel_active_level : std_logic              := '0'
   );
 end entity tb_lm_spi_slave_selfcheck;
 
@@ -40,18 +40,18 @@ architecture tb of tb_lm_spi_slave_selfcheck is
 
   constant C_CPOL          : std_logic := f_cpol(g_mode);
   constant C_CPHA          : std_logic := f_cpha(g_mode);
-  constant C_SSEL_INACTIVE : std_logic := not g_ssel_level;
+  constant C_SSEL_INACTIVE : std_logic := not g_ssel_active_level;
   constant C_CLK_PERIOD    : time      := 10 ns;
   constant C_SCK_HALF      : time      := 50 ns;
 
-  constant C_SLAVE_TX_1 : std_logic_vector(g_n - 1 downto 0) :=
-    std_logic_vector(to_unsigned(16#96#, g_n));
-  constant C_MASTER_TX_1 : std_logic_vector(g_n - 1 downto 0) :=
-    std_logic_vector(to_unsigned(16#3D#, g_n));
-  constant C_SLAVE_TX_2 : std_logic_vector(g_n - 1 downto 0) :=
-    std_logic_vector(to_unsigned(16#A7#, g_n));
-  constant C_MASTER_TX_2 : std_logic_vector(g_n - 1 downto 0) :=
-    std_logic_vector(to_unsigned(16#52#, g_n));
+  constant C_SLAVE_TX_1 : std_logic_vector(g_data_width - 1 downto 0) :=
+    std_logic_vector(to_unsigned(16#96#, g_data_width));
+  constant C_MASTER_TX_1 : std_logic_vector(g_data_width - 1 downto 0) :=
+    std_logic_vector(to_unsigned(16#3D#, g_data_width));
+  constant C_SLAVE_TX_2 : std_logic_vector(g_data_width - 1 downto 0) :=
+    std_logic_vector(to_unsigned(16#A7#, g_data_width));
+  constant C_MASTER_TX_2 : std_logic_vector(g_data_width - 1 downto 0) :=
+    std_logic_vector(to_unsigned(16#52#, g_data_width));
 
   signal clk_i          : std_logic := '0';
   signal rst_n_i        : std_logic := '0';
@@ -59,26 +59,26 @@ architecture tb of tb_lm_spi_slave_selfcheck is
   signal spi_sck_i      : std_logic := C_CPOL;
   signal spi_mosi_i     : std_logic := '0';
   signal spi_miso_o     : std_logic;
-  signal ready_o        : std_logic;
-  signal di_i           : std_logic_vector(g_n - 1 downto 0) := (others => '0');
-  signal wren_i         : std_logic := '0';
+  signal tx_data_i      : std_logic_vector(g_data_width - 1 downto 0) := (others => '0');
+  signal tx_valid_i     : std_logic := '0';
+  signal tx_ready_o     : std_logic;
   signal tx_underflow_o : std_logic;
-  signal do_valid_o     : std_logic;
-  signal do_o           : std_logic_vector(g_n - 1 downto 0);
+  signal rx_data_o      : std_logic_vector(g_data_width - 1 downto 0);
+  signal rx_valid_o     : std_logic;
 
   signal received_count : natural := 0;
-  signal received_data  : std_logic_vector(g_n - 1 downto 0) := (others => '0');
+  signal received_data  : std_logic_vector(g_data_width - 1 downto 0) := (others => '0');
   signal underflow_count : natural := 0;
 begin
   clk_i <= not clk_i after C_CLK_PERIOD / 2;
 
   dut : entity work.lm_spi_slave
     generic map (
-      g_ssel_level => g_ssel_level,
-      g_shift_dir  => g_shift_dir,
-      g_n          => g_n,
-      g_cpol       => C_CPOL,
-      g_cpha       => C_CPHA
+      g_data_width        => g_data_width,
+      g_msb_first         => g_msb_first,
+      g_cpol              => C_CPOL,
+      g_cpha              => C_CPHA,
+      g_ssel_active_level => g_ssel_active_level
     )
     port map (
       clk_i          => clk_i,
@@ -87,12 +87,12 @@ begin
       spi_sck_i      => spi_sck_i,
       spi_mosi_i     => spi_mosi_i,
       spi_miso_o     => spi_miso_o,
-      ready_o        => ready_o,
-      di_i           => di_i,
-      wren_i         => wren_i,
+      tx_data_i      => tx_data_i,
+      tx_valid_i     => tx_valid_i,
+      tx_ready_o     => tx_ready_o,
       tx_underflow_o => tx_underflow_o,
-      do_valid_o     => do_valid_o,
-      do_o           => do_o
+      rx_data_o      => rx_data_o,
+      rx_valid_o     => rx_valid_o
     );
 
   receive_monitor : process(clk_i)
@@ -101,9 +101,9 @@ begin
       if rst_n_i = '0' then
         received_count <= 0;
         received_data  <= (others => '0');
-      elsif do_valid_o = '1' then
+      elsif rx_valid_o = '1' then
         received_count <= received_count + 1;
-        received_data  <= do_o;
+        received_data  <= rx_data_o;
       end if;
     end if;
   end process receive_monitor;
@@ -125,20 +125,20 @@ begin
     ) is
     begin
       wait until falling_edge(clk_i);
-      assert ready_o = '1'
-        report "ready_o is low before loading TX data"
+      assert tx_ready_o = '1'
+        report "tx_ready_o is low before loading TX data"
         severity failure;
 
-      di_i   <= data;
-      wren_i <= '1';
+      tx_data_i  <= data;
+      tx_valid_i <= '1';
       wait until rising_edge(clk_i);
       wait for 1 ns;
-      wren_i <= '0';
+      tx_valid_i <= '0';
 
       wait until rising_edge(clk_i);
       wait for 1 ns;
-      assert ready_o = '0'
-        report "ready_o did not deassert after loading TX data"
+      assert tx_ready_o = '0'
+        report "tx_ready_o did not deassert after loading TX data"
         severity failure;
     end procedure;
 
@@ -147,19 +147,19 @@ begin
     ) is
     begin
       wait until falling_edge(clk_i);
-      assert ready_o = '0'
-        report "ready_o unexpectedly high before blocked write test"
+      assert tx_ready_o = '0'
+        report "tx_ready_o unexpectedly high before blocked write test"
         severity failure;
 
-      di_i   <= data;
-      wren_i <= '1';
+      tx_data_i  <= data;
+      tx_valid_i <= '1';
       wait until rising_edge(clk_i);
       wait for 1 ns;
-      wren_i <= '0';
+      tx_valid_i <= '0';
 
       wait until rising_edge(clk_i);
       wait for 1 ns;
-      assert ready_o = '0'
+      assert tx_ready_o = '0'
         report "a write presented while busy was incorrectly accepted"
         severity failure;
     end procedure;
@@ -173,17 +173,17 @@ begin
     ) is
       variable v_index : integer;
     begin
-      for step in 0 to g_n - 1 loop
+      for step in 0 to g_data_width - 1 loop
         if refill and step = refill_step then
-          wait until ready_o = '1' for 20 * C_CLK_PERIOD;
-          assert ready_o = '1'
-            report "ready_o did not reassert during the current TX word"
+          wait until tx_ready_o = '1' for 20 * C_CLK_PERIOD;
+          assert tx_ready_o = '1'
+            report "tx_ready_o did not reassert during the current TX word"
             severity failure;
           load_slave_tx(refill_tx);
         end if;
 
-        if g_shift_dir = 1 then
-          v_index := g_n - 1 - step;
+        if g_msb_first then
+          v_index := g_data_width - 1 - step;
         else
           v_index := step;
         end if;
@@ -225,7 +225,7 @@ begin
       variable master_rx : out std_logic_vector
     ) is
     begin
-      spi_ssel_i <= g_ssel_level;
+      spi_ssel_i <= g_ssel_active_level;
       wait for C_SCK_HALF;
       spi_word(master_tx, master_rx, false, master_tx, 0);
       release_spi_bus;
@@ -237,7 +237,7 @@ begin
       constant expected_rx_count  : in natural;
       constant test_blocked_write : in boolean := false
     ) is
-      variable v_master_rx : std_logic_vector(g_n - 1 downto 0);
+      variable v_master_rx : std_logic_vector(g_data_width - 1 downto 0);
     begin
       load_slave_tx(slave_tx);
       if test_blocked_write then
@@ -247,7 +247,7 @@ begin
 
       wait until received_count = expected_rx_count for 20 * C_CLK_PERIOD;
       assert received_count = expected_rx_count
-        report "do_valid_o was not observed for the completed transfer"
+        report "rx_valid_o was not observed for the completed transfer"
         severity failure;
       assert received_data = master_tx
         report "parallel RX data mismatch"
@@ -256,9 +256,9 @@ begin
         report "serial MISO data mismatch"
         severity failure;
 
-      wait until ready_o = '1' for 20 * C_CLK_PERIOD;
-      assert ready_o = '1'
-        report "ready_o did not reassert after the transfer"
+      wait until tx_ready_o = '1' for 20 * C_CLK_PERIOD;
+      assert tx_ready_o = '1'
+        report "tx_ready_o did not reassert after the transfer"
         severity failure;
     end procedure;
 
@@ -269,12 +269,12 @@ begin
       constant second_master_tx  : in std_logic_vector;
       constant expected_rx_count : in natural
     ) is
-      variable v_first_master_rx  : std_logic_vector(g_n - 1 downto 0);
-      variable v_second_master_rx : std_logic_vector(g_n - 1 downto 0);
+      variable v_first_master_rx  : std_logic_vector(g_data_width - 1 downto 0);
+      variable v_second_master_rx : std_logic_vector(g_data_width - 1 downto 0);
     begin
       load_slave_tx(first_slave_tx);
 
-      spi_ssel_i <= g_ssel_level;
+      spi_ssel_i <= g_ssel_active_level;
       wait for C_SCK_HALF;
       spi_word(first_master_tx, v_first_master_rx, true, second_slave_tx, 2);
       spi_word(
@@ -308,18 +308,18 @@ begin
       constant third_master_tx   : in std_logic_vector;
       constant expected_rx_count : in natural
     ) is
-      variable v_first_master_rx  : std_logic_vector(g_n - 1 downto 0);
-      variable v_second_master_rx : std_logic_vector(g_n - 1 downto 0);
-      variable v_third_master_rx  : std_logic_vector(g_n - 1 downto 0);
-      variable v_zero             : std_logic_vector(g_n - 1 downto 0);
+      variable v_first_master_rx  : std_logic_vector(g_data_width - 1 downto 0);
+      variable v_second_master_rx : std_logic_vector(g_data_width - 1 downto 0);
+      variable v_third_master_rx  : std_logic_vector(g_data_width - 1 downto 0);
+      variable v_zero             : std_logic_vector(g_data_width - 1 downto 0);
     begin
       v_zero := (others => '0');
       load_slave_tx(first_slave_tx);
 
-      spi_ssel_i <= g_ssel_level;
+      spi_ssel_i <= g_ssel_active_level;
       wait for C_SCK_HALF;
       spi_word(
-        first_master_tx, v_first_master_rx, true, late_slave_tx, g_n - 1
+        first_master_tx, v_first_master_rx, true, late_slave_tx, g_data_width - 1
       );
       spi_word(
         second_master_tx, v_second_master_rx, false, late_slave_tx, 0
@@ -357,13 +357,13 @@ begin
       constant expected_rx_count        : in natural;
       constant expected_underflow_count : in natural
     ) is
-      variable v_master_rx : std_logic_vector(g_n - 1 downto 0);
-      variable v_zero      : std_logic_vector(g_n - 1 downto 0);
+      variable v_master_rx : std_logic_vector(g_data_width - 1 downto 0);
+      variable v_zero      : std_logic_vector(g_data_width - 1 downto 0);
     begin
       v_zero := (others => '0');
 
-      wait until ready_o = '1' for 20 * C_CLK_PERIOD;
-      assert ready_o = '1'
+      wait until tx_ready_o = '1' for 20 * C_CLK_PERIOD;
+      assert tx_ready_o = '1'
         report "TX mailbox is not empty before the underflow test"
         severity failure;
 
@@ -387,7 +387,7 @@ begin
         severity failure;
     end procedure;
 
-    variable v_expected_zero : std_logic_vector(g_n - 1 downto 0);
+    variable v_expected_zero : std_logic_vector(g_data_width - 1 downto 0);
   begin
     v_expected_zero := (others => '0');
 
@@ -397,17 +397,17 @@ begin
     wait until rising_edge(clk_i);
     wait for 1 ns;
 
-    assert ready_o = '1'
-      report "ready_o is not asserted during reset"
+    assert tx_ready_o = '1'
+      report "tx_ready_o is not asserted during reset"
       severity failure;
-    assert do_valid_o = '0'
-      report "do_valid_o is not cleared by reset"
+    assert rx_valid_o = '0'
+      report "rx_valid_o is not cleared by reset"
       severity failure;
     assert tx_underflow_o = '0'
       report "tx_underflow_o is not cleared by reset"
       severity failure;
-    assert do_o = v_expected_zero
-      report "do_o is not cleared by reset"
+    assert rx_data_o = v_expected_zero
+      report "rx_data_o is not cleared by reset"
       severity failure;
     assert spi_miso_o = 'Z'
       report "MISO is not released during reset while deselected"
@@ -430,9 +430,9 @@ begin
     check_underflow(C_MASTER_TX_2, 8, 2);
 
     report "PASS: mode=" & integer'image(g_mode) &
-      ", shift_dir=" & integer'image(g_shift_dir) &
-      ", width=" & integer'image(g_n) &
-      ", ssel_level=" & std_logic'image(g_ssel_level)
+      ", msb_first=" & boolean'image(g_msb_first) &
+      ", width=" & integer'image(g_data_width) &
+      ", ssel_active_level=" & std_logic'image(g_ssel_active_level)
       severity note;
     finish;
   end process stimulus;
