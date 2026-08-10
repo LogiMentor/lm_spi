@@ -50,7 +50,7 @@ if [[ -z "$stop_time" ]]; then
   exit 2
 fi
 
-for required_command in cat dirname mkdir mktemp rm timeout; do
+for required_command in cat dirname grep mkdir mktemp rm timeout; do
   if ! command -v "$required_command" >/dev/null 2>&1; then
     printf "Required command '%s' was not found.\n" "$required_command" >&2
     exit 3
@@ -82,7 +82,8 @@ fi
 rtl_93_work="$work_root/rtl-93"
 sim_08_work="$work_root/sim-08"
 rtl_path="$repo_root/src/lm_spi_slave.vhd"
-testbench_path="$script_dir/tb_lm_spi_slave_selfcheck.vhd"
+testbench_path="$script_dir/tb_lm_spi_slave.vhd"
+invalid_testbench_path="$script_dir/tb_lm_spi_slave_invalid.vhd"
 
 cleanup_path_is_safe() {
   local work_suffix
@@ -182,6 +183,38 @@ run_with_marker() {
   fi
 }
 
+run_expected_failure() {
+  local expected=$1
+  local output_file=$2
+  local description=$3
+  local command_status
+  shift 3
+
+  if timeout --kill-after=5s "${timeout_seconds}s" \
+    "$ghdl_bin" "$@" >"$output_file" 2>&1; then
+    command_status=0
+  else
+    command_status=$?
+  fi
+  cat -- "$output_file"
+
+  if ((command_status == 124 || command_status == 137)); then
+    printf "%s exceeded the %s-second wall-clock timeout.\n" \
+      "$description" "$timeout_seconds" >&2
+    return 1
+  fi
+  if ((command_status == 0)); then
+    printf '%s\n' "Invalid generic configuration was unexpectedly accepted." >&2
+    return 1
+  fi
+  if ! grep -F -- "$expected" "$output_file" >/dev/null; then
+    printf '%s\n' "Invalid generic check failed for an unexpected reason." >&2
+    return 1
+  fi
+
+  printf 'Expected failure confirmed: %s\n' "$expected"
+}
+
 run_ghdl_capture \
   "GHDL version query" "$work_root/ghdl-version.txt" true --version
 
@@ -199,11 +232,15 @@ run_ghdl_capture \
   "VHDL-2008 simulation analysis" \
   "$work_root/sim-08-analysis.txt" true \
   -a --std=08 "--workdir=$sim_08_work" \
-  "$rtl_path" "$testbench_path"
+  "$rtl_path" "$testbench_path" "$invalid_testbench_path"
 run_ghdl_capture \
   "VHDL-2008 testbench elaboration" \
   "$work_root/sim-08-elaboration.txt" true \
-  -e --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_selfcheck
+  -e --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave
+run_ghdl_capture \
+  "VHDL-2008 invalid-generic testbench elaboration" \
+  "$work_root/sim-08-invalid-elaboration.txt" true \
+  -e --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid
 
 test_cases=(
   "0 true 8 '0'"
@@ -227,7 +264,7 @@ for test_case in "${test_cases[@]}"; do
     "$work_root/simulation-$config_index.txt" \
     "SPI simulation configuration $config_index" \
     -r --std=08 "--workdir=$sim_08_work" \
-    tb_lm_spi_slave_selfcheck \
+    tb_lm_spi_slave \
     "-gg_mode=$mode" \
     "-gg_msb_first=$msb_first" \
     "-gg_data_width=$data_width" \
@@ -237,5 +274,33 @@ for test_case in "${test_cases[@]}"; do
   config_index=$((config_index + 1))
 done
 
+run_expected_failure \
+  "SPI transfer width needs to be 8 bits minimum" \
+  "$work_root/invalid-data-width.txt" \
+  "invalid g_data_width simulation" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
+  -gg_test_case=0 --assert-level=error "--stop-time=$stop_time"
+
+run_expected_failure \
+  "g_cpol must be '0' or '1'" \
+  "$work_root/invalid-cpol.txt" \
+  "invalid g_cpol simulation" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
+  -gg_test_case=1 --assert-level=error "--stop-time=$stop_time"
+
+run_expected_failure \
+  "g_cpha must be '0' or '1'" \
+  "$work_root/invalid-cpha.txt" \
+  "invalid g_cpha simulation" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
+  -gg_test_case=2 --assert-level=error "--stop-time=$stop_time"
+
+run_expected_failure \
+  "g_ssel_active_level must be '0' or '1'" \
+  "$work_root/invalid-ssel-active-level.txt" \
+  "invalid g_ssel_active_level simulation" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
+  -gg_test_case=3 --assert-level=error "--stop-time=$stop_time"
+
 printf '%s\n' \
-  "VHDL-93 RTL analysis and synthesis plus all eight VHDL-2008 SPI functional configurations passed."
+  "VHDL-93 RTL analysis and synthesis, all eight SPI functional configurations, and four invalid-generic checks passed."

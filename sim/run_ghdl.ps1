@@ -27,7 +27,8 @@ $ghdlPath = $ghdlCommand.Source
 
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $rtlPath = Join-Path $repoRoot "src\lm_spi_slave.vhd"
-$testbenchPath = Join-Path $repoRoot "sim\tb_lm_spi_slave_selfcheck.vhd"
+$testbenchPath = Join-Path $repoRoot "sim\tb_lm_spi_slave.vhd"
+$invalidTestbenchPath = Join-Path $repoRoot "sim\tb_lm_spi_slave_invalid.vhd"
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $workRoot = Join-Path (
   $tempRoot
@@ -608,6 +609,37 @@ function Invoke-GhdlWithMarker {
   }
 }
 
+function Invoke-GhdlExpectedFailure {
+  param(
+    [Parameter(Mandatory = $true)]
+    [string[]]$Arguments,
+    [Parameter(Mandatory = $true)]
+    [string]$Description,
+    [Parameter(Mandatory = $true)]
+    [string]$Expected,
+    [Parameter(Mandatory = $true)]
+    [string]$OutputFile
+  )
+
+  $result = Invoke-GhdlProcess `
+    -Arguments $Arguments `
+    -Description $Description
+  $text = Get-CombinedOutput -Result $result
+  [IO.File]::WriteAllText($OutputFile, $text, $utf8NoBom)
+  Write-GhdlOutput `
+    -StandardOutput $result.StandardOutput `
+    -StandardError $result.StandardError
+
+  if ($result.ExitCode -eq 0) {
+    throw "Invalid generic configuration was unexpectedly accepted."
+  }
+  if (-not $text.Contains($Expected)) {
+    throw "Invalid generic check failed for an unexpected reason."
+  }
+
+  Write-Host "Expected failure confirmed: $Expected"
+}
+
 $runnerFailure = $null
 $workspaceCleanupIssues = @()
 try {
@@ -648,7 +680,8 @@ try {
       "--std=08",
       "--workdir=$sim08Work",
       $rtlPath,
-      $testbenchPath
+      $testbenchPath,
+      $invalidTestbenchPath
     ))
   [void](Invoke-GhdlChecked `
     -Description "VHDL-2008 testbench elaboration" `
@@ -656,7 +689,15 @@ try {
       "-e",
       "--std=08",
       "--workdir=$sim08Work",
-      "tb_lm_spi_slave_selfcheck"
+      "tb_lm_spi_slave"
+    ))
+  [void](Invoke-GhdlChecked `
+    -Description "VHDL-2008 invalid-generic testbench elaboration" `
+    -Arguments @(
+      "-e",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid"
     ))
 
   $testCases = @(
@@ -693,7 +734,7 @@ try {
         "-r",
         "--std=08",
         "--workdir=$sim08Work",
-        "tb_lm_spi_slave_selfcheck",
+        "tb_lm_spi_slave",
         "-gg_mode=$($testCase.Mode)",
         "-gg_msb_first=$($testCase.MsbFirst)",
         "-gg_data_width=$($testCase.DataWidth)",
@@ -702,6 +743,62 @@ try {
         "--stop-time=$StopTime"
       )
   }
+
+  Invoke-GhdlExpectedFailure `
+    -Description "invalid g_data_width simulation" `
+    -Expected "SPI transfer width needs to be 8 bits minimum" `
+    -OutputFile (Join-Path $workRoot "invalid-data-width.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid",
+      "-gg_test_case=0",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
+
+  Invoke-GhdlExpectedFailure `
+    -Description "invalid g_cpol simulation" `
+    -Expected "g_cpol must be '0' or '1'" `
+    -OutputFile (Join-Path $workRoot "invalid-cpol.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid",
+      "-gg_test_case=1",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
+
+  Invoke-GhdlExpectedFailure `
+    -Description "invalid g_cpha simulation" `
+    -Expected "g_cpha must be '0' or '1'" `
+    -OutputFile (Join-Path $workRoot "invalid-cpha.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid",
+      "-gg_test_case=2",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
+
+  Invoke-GhdlExpectedFailure `
+    -Description "invalid g_ssel_active_level simulation" `
+    -Expected "g_ssel_active_level must be '0' or '1'" `
+    -OutputFile (Join-Path $workRoot "invalid-ssel-active-level.txt") `
+    -Arguments @(
+      "-r",
+      "--std=08",
+      "--workdir=$sim08Work",
+      "tb_lm_spi_slave_invalid",
+      "-gg_test_case=3",
+      "--assert-level=error",
+      "--stop-time=$StopTime"
+    )
 }
 catch {
   $runnerFailure = $_.Exception.Message
@@ -759,7 +856,7 @@ if ($workspaceCleanupIssues.Count -gt 0) {
 }
 
 Write-Host (
-  "VHDL-93 RTL analysis and synthesis plus all eight VHDL-2008 " +
-  "SPI functional configurations passed."
+  "VHDL-93 RTL analysis and synthesis, all eight SPI functional " +
+  "configurations, and four invalid-generic checks passed."
 )
 exit 0
