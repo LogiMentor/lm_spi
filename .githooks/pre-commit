@@ -1,12 +1,18 @@
-#!/bin/sh
+#!/usr/bin/env sh
+
 set -eu
 
-repo_root=$(git rev-parse --show-toplevel)
-shell_checker="$repo_root/tools/check_public_hygiene.sh"
-ps_checker="$repo_root/tools/check_public_hygiene.ps1"
+hook_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if ! repo_root=$(git -C "$hook_dir" rev-parse --show-toplevel 2>/dev/null); then
+  printf '%s\n' "Unable to resolve the repository root for the pre-commit hook." >&2
+  exit 3
+fi
+
+shell_checker="$repo_root/tools/check_repo_hygiene.sh"
+ps_checker="$repo_root/tools/check_repo_hygiene.ps1"
 
 if command -v bash >/dev/null 2>&1; then
-  exec bash "$shell_checker" --mode Staged
+  exec bash "$shell_checker" --staged
 fi
 
 if command -v pwsh >/dev/null 2>&1; then
@@ -18,5 +24,5 @@ if command -v powershell.exe >/dev/null 2>&1; then
     -File "$ps_checker" -Mode Staged
 fi
 
-echo "Bash or PowerShell is required to run the repository checks." >&2
+printf '%s\n' "Bash or PowerShell is required to run repository hygiene." >&2
 exit 1

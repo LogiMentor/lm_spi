@@ -34,8 +34,10 @@ or, from PowerShell:
 After staging a proposed change, run:
 
 ```powershell
-./tools/check_public_hygiene.ps1 -Mode Staged
-./tools/check_public_hygiene.ps1 -Mode History -RevisionRange main..HEAD
+./tools/check_repo_hygiene.ps1 -Mode Full
+./tools/check_repo_hygiene.ps1 -Mode Staged
+./tools/check_repo_hygiene.ps1 -Mode Tracked
+./tools/check_repo_hygiene.ps1 -Mode History -RevisionRange main..HEAD
 ./sim/run_ghdl.ps1
 git diff --check
 git diff --cached --check
@@ -44,18 +46,20 @@ git diff --cached --check
 and, from Bash:
 
 ```bash
-bash tools/check_public_hygiene.sh --mode Staged
-bash tools/check_public_hygiene.sh --mode History --revision-range main..HEAD
+bash tools/check_repo_hygiene.sh --full
+bash tools/check_repo_hygiene.sh --staged
+bash tools/check_repo_hygiene.sh --tracked-paths
+bash tools/check_repo_hygiene.sh --history --revision-range main..HEAD
 bash sim/run_ghdl.sh
 git diff --check
 git diff --cached --check
 ```
 
-Replace `main` with the actual pull-request base when necessary. The staged
-hygiene mode checks proposed index content, paths, author identity, and
-whitespace. History mode checks commit identities, messages, paths, and public
-content over the requested revision range. Do not bypass or dilute either
-policy.
+Replace `main` with the actual pull-request base when necessary. Full mode
+checks tracked and non-ignored public content, Staged checks the proposed index
+content and configured identity, Tracked checks repository path policy, and
+History checks commit identities, messages, paths, and public content over the
+requested revision range. Do not bypass or dilute these policies.
 
 The GHDL runners execute the complete self-checking slave regression and a
 synthesis check. The two runners are front ends to the same verification
@@ -99,8 +103,7 @@ Pull requests should:
 Before proposing a release candidate, confirm:
 
 - the complete Bash and PowerShell GHDL regressions and synthesis checks pass;
-- Bash and PowerShell hygiene checks pass for the staged content and proposed
-  history;
+- Bash and PowerShell Full, Staged, Tracked, and History hygiene checks pass;
 - the working tree and index contain only the intended changes;
 - the Unreleased changelog describes the candidate accurately;
 - public files retain appropriate copyright, SPDX, and Apache-2.0 treatment;
