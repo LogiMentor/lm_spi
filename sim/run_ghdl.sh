@@ -402,7 +402,7 @@ for test_case in "${!master_invalid_cases[@]}"; do
     "-gg_test_case=$test_case" --assert-level=error "--stop-time=$stop_time"
 done
 
-for test_case in {0..6}; do
+for test_case in {0..12}; do
   run_with_marker \
     "PASS: SPI sequencer command contract" "$work_root/seq-cmd-$test_case.txt" "SPI sequencer command $test_case" \
     -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_sequencer \
@@ -451,4 +451,4 @@ done
 printf '%s\n' \
   "VHDL-93 RTL analysis and synthesis passed (slave, four master, and four sequencer configurations)." \
   "VHDL-2008 passed: eight slave, 13 master, two integration, and 17 existing expected-failure simulations." \
-  "Sequencer passed: 16 functional and 46 expected-failure simulations."
+  "Sequencer passed: 22 functional and 46 expected-failure simulations."

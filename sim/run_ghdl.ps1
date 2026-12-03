@@ -931,7 +931,7 @@ try {
         "-gg_test_case=$testCase", "--assert-level=error", "--stop-time=$StopTime"
       )
   }
-  foreach ($testCase in 0..6) {
+  foreach ($testCase in 0..12) {
     Invoke-GhdlWithMarker `
       -Description "SPI sequencer command $testCase" `
       -Marker "PASS: SPI sequencer command contract" `
@@ -1059,5 +1059,5 @@ if ($workspaceCleanupIssues.Count -gt 0) {
 
 Write-Host "VHDL-93 RTL analysis and synthesis passed (slave, four master, and four sequencer configurations)."
 Write-Host "VHDL-2008 passed: eight slave, 13 master, two integration, and 17 existing expected-failure simulations."
-Write-Host "Sequencer passed: 16 functional and 46 expected-failure simulations."
+Write-Host "Sequencer passed: 22 functional and 46 expected-failure simulations."
 exit 0
