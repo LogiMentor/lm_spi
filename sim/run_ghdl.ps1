@@ -29,6 +29,11 @@ $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $rtlPath = Join-Path $repoRoot "src\lm_spi_slave.vhd"
 $testbenchPath = Join-Path $repoRoot "sim\tb_lm_spi_slave.vhd"
 $invalidTestbenchPath = Join-Path $repoRoot "sim\tb_lm_spi_slave_invalid.vhd"
+$masterPkgPath = Join-Path $repoRoot "src\lm_spi_master_pkg.vhd"
+$masterRtlPath = Join-Path $repoRoot "src\lm_spi_master.vhd"
+$masterSynthPath = Join-Path $PSScriptRoot "lm_spi_master_synth.vhd"
+$masterTestbenches = @("tb_lm_spi_master", "tb_lm_spi_master_invalid", "tb_lm_spi_master_slave")
+$masterSimPaths = @($masterTestbenches | ForEach-Object { Join-Path $PSScriptRoot "$_.vhd" })
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $workRoot = Join-Path (
   $tempRoot
@@ -600,6 +605,9 @@ function Invoke-GhdlWithMarker {
   if ($result.ExitCode -ne 0) {
     throw "$Description failed with exit code $($result.ExitCode)."
   }
+  if ($text -cmatch '\(assert(ion)? (error|failure)\):|simulation stopped by --stop-(time|delta)') {
+    throw "$Description ended with an assertion or simulation watchdog."
+  }
   $markerCount = [regex]::Matches(
     $text,
     [regex]::Escape($Marker)
@@ -633,7 +641,14 @@ function Invoke-GhdlExpectedFailure {
   if ($result.ExitCode -eq 0) {
     throw "Invalid generic configuration was unexpectedly accepted."
   }
-  if (-not $text.Contains($Expected)) {
+  $failures = @($text -split '\r?\n' | Where-Object {
+    $_ -cmatch '\(assert(ion)? (error|failure)\):'
+  })
+  $expectedFailures = @($failures | Where-Object {
+    $_ -cmatch '\(assert(ion)? failure\):' -and $_.Contains($Expected)
+  })
+  if ($expectedFailures.Count -eq 0 -or $failures.Count -ne $expectedFailures.Count -or
+      $text -cmatch 'simulation stopped by --stop-(time|delta)') {
     throw "Invalid generic check failed for an unexpected reason."
   }
 
@@ -660,7 +675,10 @@ try {
       "-Wall",
       "--warn-error",
       "--workdir=$rtl93Work",
-      $rtlPath
+      $rtlPath,
+      $masterPkgPath,
+      $masterRtlPath,
+      $masterSynthPath
     ))
 
   Invoke-GhdlSynthesisChecked `
@@ -673,16 +691,23 @@ try {
       "lm_spi_slave"
     )
 
+  foreach ($config in @("1 24", "2 32", "8 128")) {
+    $devices, $bits = $config.Split(" ")
+    Invoke-GhdlSynthesisChecked `
+      -Description "VHDL-93 master synthesis ($devices devices, $bits bits)" `
+      -OutputFile (Join-Path $workRoot "master-synthesis-$devices.vhd") `
+      -Arguments @(
+        "--synth", "--std=93", "--workdir=$rtl93Work",
+        "-gg_device_count=$devices", "-gg_max_frame_bits=$bits", "lm_spi_master_synth"
+      )
+  }
+
   [void](Invoke-GhdlChecked `
     -Description "VHDL-2008 simulation analysis" `
-    -Arguments @(
-      "-a",
-      "--std=08",
-      "--workdir=$sim08Work",
-      $rtlPath,
-      $testbenchPath,
-      $invalidTestbenchPath
-    ))
+    -Arguments (@(
+      "-a", "--std=08", "--workdir=$sim08Work",
+      $rtlPath, $masterPkgPath, $masterRtlPath, $testbenchPath, $invalidTestbenchPath
+    ) + $masterSimPaths))
   [void](Invoke-GhdlChecked `
     -Description "VHDL-2008 testbench elaboration" `
     -Arguments @(
@@ -699,6 +724,12 @@ try {
       "--workdir=$sim08Work",
       "tb_lm_spi_slave_invalid"
     ))
+
+  foreach ($testbench in $masterTestbenches) {
+    [void](Invoke-GhdlChecked `
+      -Description "VHDL-2008 $testbench elaboration" `
+      -Arguments @("-e", "--std=08", "--workdir=$sim08Work", $testbench))
+  }
 
   $testCases = @(
     @{ Mode = 0; MsbFirst = "true";  DataWidth = 8;  ActiveLevel = "'0'" },
@@ -799,6 +830,39 @@ try {
       "--assert-level=error",
       "--stop-time=$StopTime"
     )
+
+  foreach ($capacity in @(1, 24, 128)) {
+    Invoke-GhdlWithMarker `
+      -Description "SPI master simulation ($capacity bits)" `
+      -Marker "PASS: SPI master pin-level contract" `
+      -OutputFile (Join-Path $workRoot "master-$capacity.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_master",
+        "-gg_capacity=$capacity", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
+  Invoke-GhdlWithMarker `
+    -Description "SPI master/slave integration" `
+    -Marker "PASS: SPI master and released slaves" `
+    -OutputFile (Join-Path $workRoot "master-slave.txt") `
+    -Arguments @(
+      "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_master_slave",
+      "--assert-level=error", "--stop-time=$StopTime"
+    )
+
+  $masterInvalidCases = @("EMPTY", "START", "DIRECTION", "COUNT", "CPOL", "CPHA",
+    "SSEL", "FREQ", "TIMING", "FRAME", "FRAME")
+  for ($testCase = 0; $testCase -lt $masterInvalidCases.Count; $testCase++) {
+    Invoke-GhdlExpectedFailure `
+      -Description "Invalid SPI master configuration $testCase" `
+      -Expected "SPI_MASTER_CONFIG_$($masterInvalidCases[$testCase]):" `
+      -OutputFile (Join-Path $workRoot "master-invalid-$testCase.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_master_invalid",
+        "-gg_test_case=$testCase", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
 }
 catch {
   $runnerFailure = $_.Exception.Message
@@ -855,8 +919,6 @@ if ($workspaceCleanupIssues.Count -gt 0) {
   )
 }
 
-Write-Host (
-  "VHDL-93 RTL analysis and synthesis, all eight SPI functional " +
-  "configurations, and four invalid-generic checks passed."
-)
+Write-Host "VHDL-93 RTL analysis and synthesis passed (slave and three master configurations)."
+Write-Host "VHDL-2008 passed: eight slave, three master, one integration, and 15 expected-failure simulations."
 exit 0

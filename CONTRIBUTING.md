@@ -61,8 +61,8 @@ content and configured identity, Tracked checks repository path policy, and
 History checks commit identities, messages, paths, and public content over the
 requested revision range. Do not bypass or dilute these policies.
 
-The GHDL runners execute the complete self-checking slave regression and a
-synthesis check. The two runners are front ends to the same verification
+The GHDL runners execute the complete self-checking master and slave
+regressions and VHDL-93 synthesis checks. The two runners are front ends to the same verification
 contract and must remain behaviorally aligned.
 
 ## VHDL policy

@@ -206,7 +206,7 @@ jobs:
           version: 6.0.0
           backend: mcode
 
-      - name: Run SPI slave Bash regression
+      - name: Run SPI Bash regression
         shell: bash
         run: bash sim/run_ghdl.sh
 
@@ -601,5 +601,5 @@ jobs:
           version: 6.0.0
           backend: mcode
 
-      - name: Run SPI slave native PowerShell regression
+      - name: Run SPI native PowerShell regression
         run: ./sim/run_ghdl.ps1

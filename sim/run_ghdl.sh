@@ -84,6 +84,10 @@ sim_08_work="$work_root/sim-08"
 rtl_path="$repo_root/src/lm_spi_slave.vhd"
 testbench_path="$script_dir/tb_lm_spi_slave.vhd"
 invalid_testbench_path="$script_dir/tb_lm_spi_slave_invalid.vhd"
+master_pkg_path="$repo_root/src/lm_spi_master_pkg.vhd"
+master_rtl_path="$repo_root/src/lm_spi_master.vhd"
+master_synth_path="$script_dir/lm_spi_master_synth.vhd"
+master_testbenches=(tb_lm_spi_master tb_lm_spi_master_invalid tb_lm_spi_master_slave)
 
 cleanup_path_is_safe() {
   local work_suffix
@@ -169,7 +173,11 @@ run_with_marker() {
   local remainder
   shift 3
 
-  run_ghdl_capture "$description" "$output_file" true "$@"
+  run_ghdl_capture "$description" "$output_file" true "$@" || return "$?"
+  if grep -Eq '\(assert(ion)? (error|failure)\):|simulation stopped by --stop-(time|delta)' "$output_file"; then
+    printf '%s ended with an assertion or simulation watchdog.\n' "$description" >&2
+    return 1
+  fi
   while IFS= read -r output_line || [[ -n "$output_line" ]]; do
     remainder=$output_line
     while [[ "$remainder" == *"$marker"* ]]; do
@@ -207,7 +215,9 @@ run_expected_failure() {
     printf '%s\n' "Invalid generic configuration was unexpectedly accepted." >&2
     return 1
   fi
-  if ! grep -F -- "$expected" "$output_file" >/dev/null; then
+  if ! grep -E '\(assert(ion)? failure\):' "$output_file" | grep -F -- "$expected" >/dev/null ||
+     grep -E '\(assert(ion)? (error|failure)\):' "$output_file" | grep -Fv -- "$expected" >/dev/null ||
+     grep -Eq 'simulation stopped by --stop-(time|delta)' "$output_file"; then
     printf '%s\n' "Invalid generic check failed for an unexpected reason." >&2
     return 1
   fi
@@ -221,18 +231,32 @@ run_ghdl_capture \
 run_ghdl_capture \
   "VHDL-93 RTL analysis" "$work_root/rtl-93-analysis.txt" true \
   -a --std=93 -Wall --warn-error "--workdir=$rtl_93_work" \
-  "$rtl_path"
+  "$rtl_path" "$master_pkg_path" "$master_rtl_path" "$master_synth_path"
 
 run_ghdl_capture \
   "VHDL-93 synthesis" "$work_root/rtl-93-synthesis.txt" false \
   --synth --std=93 "--workdir=$rtl_93_work" \
   lm_spi_slave
 
+for config in "1 24" "2 32" "8 128"; do
+  read -r devices bits <<<"$config"
+  run_ghdl_capture \
+    "VHDL-93 master synthesis ($devices devices, $bits bits)" "$work_root/master-synthesis-$devices.vhd" false \
+    --synth --std=93 "--workdir=$rtl_93_work" \
+    "-gg_device_count=$devices" "-gg_max_frame_bits=$bits" lm_spi_master_synth
+done
+
+master_sim_paths=()
+for testbench in "${master_testbenches[@]}"; do
+  master_sim_paths+=("$script_dir/$testbench.vhd")
+done
+
 run_ghdl_capture \
   "VHDL-2008 simulation analysis" \
   "$work_root/sim-08-analysis.txt" true \
   -a --std=08 "--workdir=$sim_08_work" \
-  "$rtl_path" "$testbench_path" "$invalid_testbench_path"
+  "$rtl_path" "$master_pkg_path" "$master_rtl_path" \
+  "$testbench_path" "$invalid_testbench_path" "${master_sim_paths[@]}"
 run_ghdl_capture \
   "VHDL-2008 testbench elaboration" \
   "$work_root/sim-08-elaboration.txt" true \
@@ -241,6 +265,12 @@ run_ghdl_capture \
   "VHDL-2008 invalid-generic testbench elaboration" \
   "$work_root/sim-08-invalid-elaboration.txt" true \
   -e --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid
+
+for testbench in "${master_testbenches[@]}"; do
+  run_ghdl_capture \
+    "VHDL-2008 $testbench elaboration" "$work_root/$testbench-elaboration.txt" true \
+    -e --std=08 "--workdir=$sim_08_work" "$testbench"
+done
 
 test_cases=(
   "0 true 8 '0'"
@@ -302,5 +332,26 @@ run_expected_failure \
   -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid \
   -gg_test_case=3 --assert-level=error "--stop-time=$stop_time"
 
+for capacity in 1 24 128; do
+  run_with_marker \
+    "PASS: SPI master pin-level contract" "$work_root/master-$capacity.txt" "SPI master simulation ($capacity bits)" \
+    -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master \
+    "-gg_capacity=$capacity" --assert-level=error "--stop-time=$stop_time"
+done
+
+run_with_marker \
+  "PASS: SPI master and released slaves" "$work_root/master-slave.txt" "SPI master/slave integration" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master_slave --assert-level=error "--stop-time=$stop_time"
+
+master_invalid_cases=(EMPTY START DIRECTION COUNT CPOL CPHA SSEL FREQ TIMING FRAME FRAME)
+for test_case in "${!master_invalid_cases[@]}"; do
+  run_expected_failure \
+    "SPI_MASTER_CONFIG_${master_invalid_cases[test_case]}:" \
+    "$work_root/master-invalid-$test_case.txt" "Invalid SPI master configuration $test_case" \
+    -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master_invalid \
+    "-gg_test_case=$test_case" --assert-level=error "--stop-time=$stop_time"
+done
+
 printf '%s\n' \
-  "VHDL-93 RTL analysis and synthesis, all eight SPI functional configurations, and four invalid-generic checks passed."
+  "VHDL-93 RTL analysis and synthesis passed (slave and three master configurations)." \
+  "VHDL-2008 passed: eight slave, three master, one integration, and 15 expected-failure simulations."

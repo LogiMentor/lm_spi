@@ -7,6 +7,15 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+### Added
+
+- Standalone VHDL-93 SPI master with a single outstanding ready/valid command,
+  variable-length full-duplex frames, and static per-device modes, bit orders,
+  select polarities, clock rates, and timing.
+- Independent master pin-level verification, integration with the released
+  slave, invalid-configuration tests, and three concrete master synthesis
+  checks in the Bash and PowerShell regressions.
+
 ## 0.1.0 - 2026-08-10
 
 ### Added
