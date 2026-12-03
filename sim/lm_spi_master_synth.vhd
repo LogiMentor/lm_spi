@@ -17,7 +17,7 @@ use work.lm_spi_master_pkg.all;
 
 entity lm_spi_master_synth is
   generic (
-    g_device_count   : positive range 1 to 8 := 2;
+    g_device_count   : positive range 1 to 256 := 2;
     g_max_frame_bits : positive := 32
   );
   port (
@@ -41,7 +41,7 @@ entity lm_spi_master_synth is
 end entity lm_spi_master_synth;
 
 architecture a_rtl of lm_spi_master_synth is
-  constant C_DEVICES : t_spi_device_array(0 to 7) := (
+  constant C_BASE_DEVICES : t_spi_device_array(0 to 7) := (
     f_device_config(spi_freq_hz => 10_000_000),
     f_device_config(spi_freq_hz => 13_000_000, cpol => '1', cpha => '1', msb_first => false,
                     ssel_active_level => '1', cs_setup_ns => 22, cs_hold_ns => 31, cs_inactive_ns => 160),
@@ -52,12 +52,28 @@ architecture a_rtl of lm_spi_master_synth is
     f_device_config(spi_freq_hz => 30_000_000, cpha => '1', msb_first => false, cs_setup_ns => 86),
     f_device_config(spi_freq_hz => 8_000_000, cpol => '1', ssel_active_level => '1', cs_inactive_ns => 425)
   );
+
+  function f_devices (count : positive; base : t_spi_device_array) return t_spi_device_array is
+    variable v_devices : t_spi_device_array(0 to count - 1);
+  begin
+    for i in v_devices'range loop
+      v_devices(i) := base(i mod base'length);
+      if i >= base'length then
+        -- Exercise the upper index bits in the constant profile lookup.
+        v_devices(i).cs_setup_ns := 10 * i;
+        v_devices(i).cs_hold_ns := 10 * (count - i);
+      end if;
+    end loop;
+    return v_devices;
+  end function f_devices;
+
+  constant C_DEVICES : t_spi_device_array(0 to g_device_count - 1) := f_devices(g_device_count, C_BASE_DEVICES);
 begin
   inst_master : entity work.lm_spi_master
     generic map (
       g_clk_freq_hz => 100_000_000,
       g_max_frame_bits => g_max_frame_bits,
-      g_devices => C_DEVICES(0 to g_device_count - 1)
+      g_devices => C_DEVICES
     )
     port map (
       clk_i => clk_i, rst_n_i => rst_n_i,

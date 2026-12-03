@@ -694,7 +694,7 @@ try {
       "lm_spi_slave"
     )
 
-  foreach ($config in @("1 24", "2 32", "8 128")) {
+  foreach ($config in @("1 24", "2 32", "8 128", "256 128")) {
     $devices, $bits = $config.Split(" ")
     Invoke-GhdlSynthesisChecked `
       -Description "VHDL-93 master synthesis ($devices devices, $bits bits)" `
@@ -846,13 +846,24 @@ try {
   }
 
   Invoke-GhdlWithMarker `
-    -Description "SPI master/slave integration" `
-    -Marker "PASS: SPI master and released slaves" `
-    -OutputFile (Join-Path $workRoot "master-slave.txt") `
+    -Description "SPI master simulation (256 devices)" `
+    -Marker "PASS: SPI master 256-device pin-level contract" `
+    -OutputFile (Join-Path $workRoot "master-256-devices.txt") `
     -Arguments @(
-      "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_master_slave",
-      "--assert-level=error", "--stop-time=$StopTime"
+      "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_master",
+      "-gg_capacity=128", "-gg_max_devices=true", "--assert-level=error", "--stop-time=$StopTime"
     )
+
+  foreach ($cpol in @(0, 1)) {
+    Invoke-GhdlWithMarker `
+      -Description "SPI master/slave integration (CPOL=$cpol)" `
+      -Marker "PASS: SPI master and released slaves CPOL=$cpol" `
+      -OutputFile (Join-Path $workRoot "master-slave-$cpol.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_master_slave",
+        "-gg_cpol=$cpol", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
 
   foreach ($inactive in @(0, 1, 2, 3, 4, 5, 13, 500)) {
     Invoke-GhdlWithMarker `
@@ -942,6 +953,6 @@ if ($workspaceCleanupIssues.Count -gt 0) {
   )
 }
 
-Write-Host "VHDL-93 RTL analysis and synthesis passed (slave and three master configurations)."
-Write-Host "VHDL-2008 passed: eight slave, 12 master, one integration, and 17 expected-failure simulations."
+Write-Host "VHDL-93 RTL analysis and synthesis passed (slave and four master configurations)."
+Write-Host "VHDL-2008 passed: eight slave, 13 master, two integration, and 17 expected-failure simulations."
 exit 0

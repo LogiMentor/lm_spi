@@ -16,12 +16,15 @@ use ieee.std_logic_1164.all;
 use work.lm_spi_master_pkg.all;
 
 entity tb_lm_spi_master is
-  generic (g_capacity : positive := 128);
+  generic (
+    g_capacity    : positive := 128;
+    g_max_devices : boolean := false
+  );
 end entity tb_lm_spi_master;
 
 architecture a_tb of tb_lm_spi_master is
   constant C_CLK_PERIOD : time := 10 ns;
-  constant C_DEVICES : t_spi_device_array(0 to 7) := (
+  constant C_PROFILES : t_spi_device_array(0 to 9) := (
     f_device_config(spi_freq_hz => 50_000_000),
     f_device_config(spi_freq_hz => 25_000_000, cpol => '1', cpha => '1', msb_first => false,
                     ssel_active_level => '1', cs_setup_ns => 21, cs_hold_ns => 31),
@@ -33,17 +36,57 @@ architecture a_tb of tb_lm_spi_master is
     f_device_config(spi_freq_hz => 9_000_000, cpol => '1', cpha => '1', cs_hold_ns => 52),
     f_device_config(spi_freq_hz => 8_000_000, cpha => '1', msb_first => false, cs_setup_ns => 66, cs_hold_ns => 61),
     f_device_config(spi_freq_hz => 7_000_000, cpol => '1', ssel_active_level => '1',
-                    cs_setup_ns => 79, cs_hold_ns => 72, cs_inactive_ns => 123)
+                    cs_setup_ns => 79, cs_hold_ns => 72, cs_inactive_ns => 123),
+    -- Distinct profiles for the two highest indices in the 256-device run.
+    f_device_config(spi_freq_hz => 6_000_000, cpha => '1', ssel_active_level => '1',
+                    cs_setup_ns => 81, cs_hold_ns => 91),
+    f_device_config(spi_freq_hz => 26_000_000, cpol => '1', msb_first => false,
+                    cs_setup_ns => 101, cs_hold_ns => 111)
   );
-  type t_cycles is array (0 to 7) of positive;
-  type t_levels is array (0 to 7) of std_logic;
-  constant C_HALF     : t_cycles := (1, 2, 3, 4, 5, 6, 7, 8);
-  constant C_SETUP    : t_cycles := (1, 3, 1, 4, 5, 1, 7, 8);
-  constant C_HOLD     : t_cycles := (1, 4, 2, 5, 1, 6, 7, 8);
-  constant C_CPOL     : t_levels := ('0', '1', '0', '1', '0', '1', '0', '1');
-  constant C_CPHA     : t_levels := ('0', '1', '1', '0', '0', '1', '1', '0');
-  constant C_MSB      : t_levels := ('1', '0', '1', '0', '0', '1', '0', '1');
-  constant C_SSEL_IDLE: std_logic_vector(7 downto 0) := "01101001";
+  function f_profile_index (device : t_spi_device_index) return natural is
+  begin
+    case device is
+      when 254 => return 8;
+      when 255 => return 9;
+      when others => return device mod 8;
+    end case;
+  end function f_profile_index;
+
+  function f_devices (max_devices : boolean) return t_spi_device_array is
+    variable v_devices : t_spi_device_array(0 to t_spi_device_index'high);
+  begin
+    if not max_devices then
+      return C_PROFILES(0 to 7);
+    end if;
+    for i in v_devices'range loop
+      v_devices(i) := C_PROFILES(f_profile_index(i));
+    end loop;
+    return v_devices;
+  end function f_devices;
+
+  function f_select_idle (devices : t_spi_device_array) return std_logic_vector is
+    variable v_idle : std_logic_vector(devices'high downto 0);
+  begin
+    for i in devices'range loop
+      if devices(i).ssel_active_level = '0' then
+        v_idle(i) := '1';
+      else
+        v_idle(i) := '0';
+      end if;
+    end loop;
+    return v_idle;
+  end function f_select_idle;
+
+  constant C_DEVICES : t_spi_device_array := f_devices(g_max_devices);
+  type t_cycles is array (C_PROFILES'range) of positive;
+  type t_levels is array (C_PROFILES'range) of std_logic;
+  constant C_HALF     : t_cycles := (1, 2, 3, 4, 5, 6, 7, 8, 9, 2);
+  constant C_SETUP    : t_cycles := (1, 3, 1, 4, 5, 1, 7, 8, 9, 11);
+  constant C_HOLD     : t_cycles := (1, 4, 2, 5, 1, 6, 7, 8, 10, 12);
+  constant C_CPOL     : t_levels := ('0', '1', '0', '1', '0', '1', '0', '1', '0', '1');
+  constant C_CPHA     : t_levels := ('0', '1', '1', '0', '0', '1', '1', '0', '1', '0');
+  constant C_MSB      : t_levels := ('1', '0', '1', '0', '0', '1', '0', '1', '1', '0');
+  constant C_SSEL_IDLE: std_logic_vector := f_select_idle(C_DEVICES);
   constant C_INACTIVE : positive := 13;
 
   subtype t_frame is std_logic_vector(g_capacity - 1 downto 0);
@@ -153,7 +196,7 @@ begin
         report "MASTER_ACCEPT_MISSING" severity failure;
       -- Change every field in the delta cycle following the acceptance edge.
       s_cmd_valid <= '0';
-      s_device <= t_spi_device_index'high;
+      s_device <= (s_device + 1) mod (t_spi_device_index'high + 1);
       s_nbits <= 0;
       s_tx <= not s_tx;
       wait for 1 ns;
@@ -177,6 +220,7 @@ begin
       device : t_spi_device_index; nbits : positive; tx, rx : t_frame;
       measure : boolean := false
     ) is
+      constant C_PROFILE   : natural := f_profile_index(device);
       variable v_select    : std_logic_vector(C_SSEL_IDLE'range) := C_SSEL_IDLE;
       variable v_word_tx   : std_logic_vector(1 to nbits);
       variable v_word_rx   : std_logic_vector(1 to nbits);
@@ -207,7 +251,7 @@ begin
       end procedure p_edge;
     begin
       -- Convert the two application words into chronological wire sequences.
-      if C_MSB(device) = '1' then
+      if C_MSB(C_PROFILE) = '1' then
         v_word_tx := tx(nbits - 1 downto 0);
         v_word_rx := rx(nbits - 1 downto 0);
       else
@@ -217,17 +261,17 @@ begin
         end loop;
       end if;
 
-      assert s_ssel = C_SSEL_IDLE and s_sck = C_CPOL(device)
+      assert s_ssel = C_SSEL_IDLE and s_sck = C_CPOL(C_PROFILE)
         report "MASTER_MODE_DISPATCH_IDLE" severity failure;
       s_miso <= not v_word_rx(1);
       p_tick;
       v_select(device) := not C_SSEL_IDLE(device);
       assert s_ssel = v_select report "MASTER_DEVICE_SELECTION" severity failure;
-      assert s_sck = C_CPOL(device) and s_sck'last_event >= C_CLK_PERIOD
+      assert s_sck = C_CPOL(C_PROFILE) and s_sck'last_event >= C_CLK_PERIOD
         report "MASTER_MODE_SETTLE" severity failure;
       v_select_at := now;
 
-      if C_CPHA(device) = '0' then
+      if C_CPHA(C_PROFILE) = '0' then
         v_mosi := v_word_tx(1);
         assert s_mosi = v_mosi report "MASTER_CPHA0_PRELOAD" severity failure;
         s_miso <= v_word_rx(1);
@@ -237,26 +281,26 @@ begin
 
       for i in v_word_tx'range loop
         if i = 1 then
-          p_edge(C_SETUP(device), not C_CPOL(device), "MASTER_SETUP_TIMING");
+          p_edge(C_SETUP(C_PROFILE), not C_CPOL(C_PROFILE), "MASTER_SETUP_TIMING");
           v_first_at := now;
         else
-          p_edge(C_HALF(device), not C_CPOL(device), "MASTER_HALF_PERIOD");
+          p_edge(C_HALF(C_PROFILE), not C_CPOL(C_PROFILE), "MASTER_HALF_PERIOD");
         end if;
-        if C_CPHA(device) = '1' then
+        if C_CPHA(C_PROFILE) = '1' then
           v_mosi := v_word_tx(i);
           s_miso <= v_word_rx(i);
         else
           s_miso <= not v_word_rx(i);
         end if;
         assert s_mosi = v_word_tx(i) report "MASTER_MOSI_BIT" & integer'image(i) severity failure;
-        if C_CPHA(device) = '0' then
+        if C_CPHA(C_PROFILE) = '0' then
           assert s_mosi'last_event > 1 ns report "MASTER_MOSI_CHANGED_ON_CAPTURE" severity failure;
         end if;
 
         v_half_time := now;
-        p_edge(C_HALF(device), C_CPOL(device), "MASTER_HALF_PERIOD");
+        p_edge(C_HALF(C_PROFILE), C_CPOL(C_PROFILE), "MASTER_HALF_PERIOD");
         v_half_time := now - v_half_time;
-        if C_CPHA(device) = '1' then
+        if C_CPHA(C_PROFILE) = '1' then
           assert s_mosi = v_word_tx(i) and s_mosi'last_event > 1 ns
             report "MASTER_MOSI_TRAILING_CAPTURE" severity failure;
           s_miso <= not v_word_rx(i);
@@ -268,12 +312,12 @@ begin
       end loop;
 
       v_final_at := now;
-      for i in 1 to C_HOLD(device) loop
+      for i in 1 to C_HOLD(C_PROFILE) loop
         p_tick;
-        assert s_sck = C_CPOL(device) and s_sck'last_event > 1 ns
+        assert s_sck = C_CPOL(C_PROFILE) and s_sck'last_event > 1 ns
           report "MASTER_EXTRA_SCK_EDGE" severity failure;
         assert s_mosi = v_mosi report "MASTER_MOSI_AFTER_FRAME" severity failure;
-        if i < C_HOLD(device) then
+        if i < C_HOLD(C_PROFILE) then
           assert s_ssel = v_select report "MASTER_HOLD_TIMING" severity failure;
         end if;
       end loop;
@@ -405,6 +449,19 @@ begin
     variable v_ready_gap  : positive;
   begin
     p_reset;
+    if g_max_devices then
+      p_transfer(0, 64, 0, true);
+      p_transfer(254, 65, 1, true);
+      p_transfer(255, 128, 2, true);
+      p_transfer(254, 1, 0);
+      p_transfer(255, 8, 0);
+      p_reset;
+      p_transfer(0, 9, 0);
+      report "PASS: SPI master 256-device pin-level contract";
+      std.env.finish;
+      wait;
+    end if;
+
     for i in C_DEVICES'range loop
       -- Use 0x96 at both wire orders when the instantiated width allows it.
       if g_capacity >= 8 then

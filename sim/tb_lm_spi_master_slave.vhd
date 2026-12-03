@@ -16,21 +16,25 @@ use ieee.std_logic_1164.all;
 use work.lm_spi_master_pkg.all;
 
 entity tb_lm_spi_master_slave is
+  generic (g_cpol : natural range 0 to 1 := 0);
 end entity tb_lm_spi_master_slave;
 
 architecture a_tb of tb_lm_spi_master_slave is
-  constant C_DEVICES : t_spi_device_array(0 to 7) := (
+  constant C_PROFILES : t_spi_device_array(0 to 7) := (
     f_device_config(spi_freq_hz => 10_000_000),
-    f_device_config(spi_freq_hz => 8_000_000, cpol => '1', cpha => '1', msb_first => false),
     f_device_config(spi_freq_hz => 10_000_000, cpha => '1', ssel_active_level => '1'),
-    f_device_config(spi_freq_hz => 8_000_000, cpol => '1', msb_first => false, ssel_active_level => '1'),
     f_device_config(spi_freq_hz => 10_000_000, msb_first => false, ssel_active_level => '1'),
-    f_device_config(spi_freq_hz => 8_000_000, cpol => '1', cpha => '1', ssel_active_level => '1'),
     f_device_config(spi_freq_hz => 10_000_000, cpha => '1', msb_first => false),
+    f_device_config(spi_freq_hz => 8_000_000, cpol => '1', cpha => '1', msb_first => false),
+    f_device_config(spi_freq_hz => 8_000_000, cpol => '1', msb_first => false, ssel_active_level => '1'),
+    f_device_config(spi_freq_hz => 8_000_000, cpol => '1', cpha => '1', ssel_active_level => '1'),
     f_device_config(spi_freq_hz => 8_000_000, cpol => '1')
   );
-  type t_widths is array (C_DEVICES'range) of positive;
-  constant C_WIDTHS : t_widths := (8, 9, 16, 24, 32, 12, 16, 8);
+  type t_widths is array (natural range <>) of positive;
+  constant C_PROFILE_WIDTHS : t_widths(0 to 7) := (8, 16, 32, 16, 9, 24, 12, 8);
+  constant C_FIRST : natural := 4 * g_cpol;
+  constant C_DEVICES : t_spi_device_array(0 to 3) := C_PROFILES(C_FIRST to C_FIRST + 3);
+  constant C_WIDTHS : t_widths(C_DEVICES'range) := C_PROFILE_WIDTHS(C_FIRST to C_FIRST + 3);
   constant C_MASTER_TX : std_logic_vector(31 downto 0) := x"DA413B96";
   constant C_SLAVE_TX  : std_logic_vector(31 downto 0) := x"8F5276E9";
 
@@ -40,7 +44,9 @@ architecture a_tb of tb_lm_spi_master_slave is
 
   signal clk_master   : std_logic := '0';
   signal clk_slave    : std_logic := '0';
-  signal rst_n_main   : std_logic := '0';
+  signal rst_n_master : std_logic := '0';
+  signal rst_n_slave  : std_logic := '1';
+  signal s_bus_started : boolean := false;
   signal s_cmd_valid  : std_logic := '0';
   signal s_cmd_ready  : std_logic;
   signal s_cmd_device : t_spi_device_index := 0;
@@ -53,9 +59,9 @@ architecture a_tb of tb_lm_spi_master_slave is
   signal s_sck        : std_logic;
   signal s_mosi       : std_logic;
   signal s_miso       : std_logic;
-  signal s_ssel       : std_logic_vector(7 downto 0);
-  signal s_slave_tx_valid : std_logic_vector(7 downto 0) := (others => '0');
-  signal s_slave_tx_ready : std_logic_vector(7 downto 0);
+  signal s_ssel       : std_logic_vector(C_DEVICES'high downto 0);
+  signal s_slave_tx_valid : std_logic_vector(C_DEVICES'high downto 0) := (others => '0');
+  signal s_slave_tx_ready : std_logic_vector(C_DEVICES'high downto 0);
   signal s_slave_tx_data  : t_word := (others => '0');
   signal s_slave_rx_data  : t_words;
   signal s_rx_counts      : t_counts;
@@ -67,7 +73,7 @@ begin
   inst_master : entity work.lm_spi_master
     generic map (g_clk_freq_hz => 100_000_000, g_max_frame_bits => 32, g_devices => C_DEVICES)
     port map (
-      clk_i => clk_master, rst_n_i => rst_n_main,
+      clk_i => clk_master, rst_n_i => rst_n_master,
       cmd_valid_i => s_cmd_valid, cmd_ready_o => s_cmd_ready, cmd_device_i => s_cmd_device,
       cmd_nbits_i => s_cmd_nbits, cmd_data_i => s_cmd_data,
       rsp_valid_o => s_rsp_valid, rsp_ready_i => s_rsp_ready, rsp_data_o => s_rsp_data,
@@ -77,16 +83,20 @@ begin
 
   gen_slaves : for i in C_DEVICES'range generate
     constant C_WIDTH : positive := C_WIDTHS(i);
-    signal s_slave_sck  : std_logic;
     signal s_slave_miso : std_logic;
     signal s_rx_valid   : std_logic;
     signal s_underflow  : std_logic;
     signal s_rx_word    : std_logic_vector(C_WIDTH - 1 downto 0);
   begin
-    -- Supply each slave's idle SCK during fixture reset. After release every
-    -- slave sees the same SCK and MOSI, including idle mode changes.
-    s_slave_sck <= C_DEVICES(i).cpol when rst_n_main = '0' else s_sck;
     s_miso <= s_slave_miso;
+
+    proc_reset_pins : process (rst_n_slave, s_sck, s_ssel)
+    begin
+      if rst_n_slave = '0' or rst_n_slave'event then
+        assert s_sck = C_DEVICES(i).cpol and s_ssel(i) = not C_DEVICES(i).ssel_active_level
+          report "MASTER_SLAVE_RESET_BUS_LEVELS device" & integer'image(i) severity failure;
+      end if;
+    end process proc_reset_pins;
 
     inst_slave : entity work.lm_spi_slave
       generic map (
@@ -95,8 +105,8 @@ begin
         g_ssel_active_level => C_DEVICES(i).ssel_active_level
       )
       port map (
-        clk_i => clk_slave, rst_n_i => rst_n_main,
-        spi_ssel_i => s_ssel(i), spi_sck_i => s_slave_sck, spi_mosi_i => s_mosi, spi_miso_o => s_slave_miso,
+        clk_i => clk_slave, rst_n_i => rst_n_slave,
+        spi_ssel_i => s_ssel(i), spi_sck_i => s_sck, spi_mosi_i => s_mosi, spi_miso_o => s_slave_miso,
         tx_data_i => s_slave_tx_data(C_WIDTH - 1 downto 0), tx_valid_i => s_slave_tx_valid(i),
         tx_ready_o => s_slave_tx_ready(i), tx_underflow_o => s_underflow,
         rx_data_o => s_rx_word, rx_valid_o => s_rx_valid
@@ -105,10 +115,10 @@ begin
     proc_rx_scoreboard : process (clk_slave)
     begin
       if rising_edge(clk_slave) then
-        if rst_n_main = '0' then
+        if rst_n_slave = '0' then
           s_rx_counts(i) <= 0;
           s_slave_rx_data(i) <= (others => '0');
-        else
+        elsif s_bus_started then
           assert s_underflow = '0' report "MASTER_SLAVE_UNDERFLOW" severity failure;
           if s_ssel(i) /= C_DEVICES(i).ssel_active_level then
             assert s_slave_miso = 'Z' report "MASTER_SLAVE_MISO_NOT_RELEASED" severity failure;
@@ -138,8 +148,14 @@ begin
     variable v_master_rx : t_word;
     variable v_slave_rx  : t_word;
   begin
+    -- Let the master drive the actual shared bus idle before asserting slave reset.
+    wait until falling_edge(clk_master);
+    rst_n_slave <= '0';
     wait for 100 ns;
-    rst_n_main <= '1';
+    assert s_miso = 'Z' report "MASTER_SLAVE_SHARED_MISO_DURING_RESET" severity failure;
+    rst_n_slave <= '1';
+    rst_n_master <= '1';
+    s_bus_started <= true;
     wait for 100 ns;
 
     for pass in 0 to 1 loop
@@ -199,7 +215,7 @@ begin
       end loop;
     end loop;
 
-    report "PASS: SPI master and released slaves";
+    report "PASS: SPI master and released slaves CPOL=" & integer'image(g_cpol);
     std.env.finish;
   end process proc_stimulus;
 end architecture a_tb;

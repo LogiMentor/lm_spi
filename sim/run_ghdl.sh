@@ -241,7 +241,7 @@ run_ghdl_capture \
   --synth --std=93 "--workdir=$rtl_93_work" \
   lm_spi_slave
 
-for config in "1 24" "2 32" "8 128"; do
+for config in "1 24" "2 32" "8 128" "256 128"; do
   read -r devices bits <<<"$config"
   run_ghdl_capture \
     "VHDL-93 master synthesis ($devices devices, $bits bits)" "$work_root/master-synthesis-$devices.vhd" false \
@@ -343,8 +343,17 @@ for capacity in 1 24 128; do
 done
 
 run_with_marker \
-  "PASS: SPI master and released slaves" "$work_root/master-slave.txt" "SPI master/slave integration" \
-  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master_slave --assert-level=error "--stop-time=$stop_time"
+  "PASS: SPI master 256-device pin-level contract" "$work_root/master-256-devices.txt" "SPI master simulation (256 devices)" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master \
+  -gg_capacity=128 -gg_max_devices=true --assert-level=error "--stop-time=$stop_time"
+
+for cpol in 0 1; do
+  run_with_marker \
+    "PASS: SPI master and released slaves CPOL=$cpol" "$work_root/master-slave-$cpol.txt" \
+    "SPI master/slave integration (CPOL=$cpol)" \
+    -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master_slave \
+    "-gg_cpol=$cpol" --assert-level=error "--stop-time=$stop_time"
+done
 
 for inactive in 0 1 2 3 4 5 13 500; do
   run_with_marker \
@@ -367,5 +376,5 @@ for test_case in "${!master_invalid_cases[@]}"; do
 done
 
 printf '%s\n' \
-  "VHDL-93 RTL analysis and synthesis passed (slave and three master configurations)." \
-  "VHDL-2008 passed: eight slave, 12 master, one integration, and 17 expected-failure simulations."
+  "VHDL-93 RTL analysis and synthesis passed (slave and four master configurations)." \
+  "VHDL-2008 passed: eight slave, 13 master, two integration, and 17 expected-failure simulations."
