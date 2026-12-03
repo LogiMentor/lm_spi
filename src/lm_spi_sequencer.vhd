@@ -303,6 +303,11 @@ architecture a_rtl of lm_spi_sequencer is
     return v_route;
   end function f_rx_route;
 
+  -- f_setup runs at elaboration. Its architecture-local constraints and
+  -- constants specialize the instruction data for this instance's program.
+  -- These declarations are static and free of runtime signal and mutable
+  -- state dependencies. Using them here avoids duplicating type and width
+  -- information in the function's arguments.
   function f_setup (
     program : t_spi_program; devices : t_spi_device_array; clock_hz : positive
   ) return t_setup is

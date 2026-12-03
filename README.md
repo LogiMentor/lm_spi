@@ -524,8 +524,9 @@ The common register operands are `device`, `reg_addr`, `tx_frame`, and
 Unused operands are ignored. `reg_addr` is logical application metadata.
 The physical WRITE payload comes exclusively from `tx_frame`. The
 sequencer does not encode the address or `value` into any frame.
-VERIFY and WAIT_UNTIL compare
-`(received and mask) = (value and mask)` using the normalized value.
+VERIFY and WAIT_UNTIL use the VHDL `std_logic` masked comparison
+`(received and mask) = (value and mask)` on the normalized value. SPI frame
+completion alone establishes neither peripheral presence nor acceptance.
 
 Static assertions require a valid device index, a frame length from 1 to
 the configured capacity, binary active TX bits, zero upper TX padding,
@@ -534,16 +535,32 @@ comparisons require a 1..32 bit field entirely within the active frame.
 Mixed byte/bit orders require a multiple of eight bits. Comparison
 values and masks must be binary, fit the logical width, and use a
 nonzero mask. Poll intervals, timeouts, and monitoring intervals must
-be positive. Operand assertions identify the instruction PC.
+be positive. Operand assertions identify the instruction PC. A generator
+must emit binary logical `reg_addr` metadata for every register operation,
+including when physical TX frame construction uses separate operands.
 
 Supply exactly one CONFIG_DONE. A periodic program has one LOOP_BEGIN
 after CONFIG_DONE, followed by a nonempty body of WRITE, READ, VERIFY,
 or WAIT_UNTIL instructions, followed by LOOP_END. A finite program ends
 with END_PROGRAM. The terminal instruction is the last array entry.
 
-A future deterministic generator can emit the same VHDL-93 program and
-retain a PC-to-source mapping alongside it in software. The instruction
-record contains only execution operands and application metadata.
+A future deterministic SPI generator will follow the schema and CLI
+conventions of the [pinned I2C generator](https://github.com/LogiMentor/lm_i2c/tree/62beaf881771fc4ec4c9ac3e859c87ff2e8e54d7).
+Its input will use `schema_version = 1` and require top-level `protocol = "spi"`,
+`name`, `devices`, and `configuration`. Optional fields are `startup_delay_ms`
+and `monitoring`, with periodic operations in `monitoring.operations`. The
+byte-order fields are `register_address_byte_order` and
+`register_data_byte_order`, without aliases.
+
+The generator will resolve device aliases to indices deterministically and
+use shared device-profile and frame-capacity constants. One immutable
+normalized instruction representation will feed both deterministic VHDL-93
+emission and `inspect`, including PC and SOURCE provenance. SOURCE stays in
+software. Output will use explicit `device` and `frame_bits`, chronological
+TX frames with VHDL-93-compatible literals for arbitrary bit lengths, and
+defined logical bit and byte ordering. Automatic WRITE verification will
+derive its physical read frame and RX descriptor independently of the write
+frame.
 
 ### Chronological TX frames and numerical RX fields
 
@@ -678,7 +695,19 @@ bus tests with independently decoded frames and resolved MISO, a
 fixed-width released-slave integration, and static expected failures.
 They synthesize a minimum finite program, the full two-device example,
 a 256-instruction program, and a 128-bit frame with a 32-bit RX field
-using VHDL-93.
+using VHDL-93. The polling cases cover deadline ties, deadlines that fall
+inside the wait interval, intervals longer than the timeout, and response
+timing around the deadline with and without a sampled command stall. The
+command scoreboard also executes through PC 255 with 256 device profiles,
+exercises repeated and adjacent-bit RX routes, and resets with a high-PC
+result pending.
+
+The sequencer shares routing for identical RX layouts, so RX selection
+complexity depends on the number of distinct layouts. The instruction ROM
+is asynchronous. Inference of synchronous block RAM would require a
+different read architecture. The generic GHDL synthesis fixtures check
+synthesizability. Technology-mapped resource use and timing closure require
+device-specific implementation.
 
 The instruction contract is atomic at one physical frame per register
 operation. Protocols requiring multiple independent chip-select
