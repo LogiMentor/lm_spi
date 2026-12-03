@@ -37,6 +37,24 @@ $masterTestbenches = @(
   "tb_lm_spi_master_inactive", "tb_lm_spi_master_frequency"
 )
 $masterSimPaths = @($masterTestbenches | ForEach-Object { Join-Path $PSScriptRoot "$_.vhd" })
+$sequencerRtlPaths = @(
+  (Join-Path $repoRoot "src/lm_spi_seq_pkg.vhd")
+  (Join-Path $repoRoot "src/lm_spi_sequencer.vhd")
+  (Join-Path $repoRoot "examples/sequencer/example_program_pkg.vhd")
+  (Join-Path $repoRoot "examples/sequencer/example_sequencer.vhd")
+  (Join-Path $repoRoot "sim/lm_spi_sequencer_synth.vhd")
+)
+$sequencerTestbenches = @(
+  "tb_lm_spi_sequencer"
+  "tb_lm_spi_seq_bus"
+  "tb_lm_spi_seq_timer"
+  "tb_lm_spi_seq_invalid"
+  "tb_lm_spi_seq_slave"
+)
+$sequencerSimPaths = @(
+  (Join-Path $PSScriptRoot "spi_seq_register_model.vhd")
+  $sequencerTestbenches | ForEach-Object { Join-Path $PSScriptRoot "$_.vhd" }
+)
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $workRoot = Join-Path (
   $tempRoot
@@ -672,7 +690,7 @@ try {
 
   [void](Invoke-GhdlChecked `
     -Description "VHDL-93 RTL analysis" `
-    -Arguments @(
+    -Arguments (@(
       "-a",
       "--std=93",
       "-Wall",
@@ -682,7 +700,7 @@ try {
       $masterPkgPath,
       $masterRtlPath,
       $masterSynthPath
-    ))
+    ) + $sequencerRtlPaths))
 
   Invoke-GhdlSynthesisChecked `
     -Description "VHDL-93 synthesis" `
@@ -705,12 +723,24 @@ try {
       )
   }
 
+  Invoke-GhdlSynthesisChecked `
+    -Description "VHDL-93 heterogeneous sequencer synthesis" `
+    -OutputFile (Join-Path $workRoot "sequencer-example.vhd") `
+    -Arguments @("--synth", "--std=93", "--workdir=$rtl93Work", "example_sequencer")
+
+  foreach ($fixture in 0..2) {
+    Invoke-GhdlSynthesisChecked `
+      -Description "VHDL-93 sequencer synthesis (fixture $fixture)" `
+      -OutputFile (Join-Path $workRoot "sequencer-synthesis-$fixture.vhd") `
+      -Arguments @("--synth", "--std=93", "--workdir=$rtl93Work", "-gg_case=$fixture", "lm_spi_sequencer_synth")
+  }
+
   [void](Invoke-GhdlChecked `
     -Description "VHDL-2008 simulation analysis" `
     -Arguments (@(
       "-a", "--std=08", "--workdir=$sim08Work",
       $rtlPath, $masterPkgPath, $masterRtlPath, $testbenchPath, $invalidTestbenchPath
-    ) + $masterSimPaths))
+    ) + $sequencerRtlPaths + $masterSimPaths + $sequencerSimPaths))
   [void](Invoke-GhdlChecked `
     -Description "VHDL-2008 testbench elaboration" `
     -Arguments @(
@@ -728,7 +758,7 @@ try {
       "tb_lm_spi_slave_invalid"
     ))
 
-  foreach ($testbench in $masterTestbenches) {
+  foreach ($testbench in ($masterTestbenches + $sequencerTestbenches)) {
     [void](Invoke-GhdlChecked `
       -Description "VHDL-2008 $testbench elaboration" `
       -Arguments @("-e", "--std=08", "--workdir=$sim08Work", $testbench))
@@ -897,6 +927,72 @@ try {
         "-gg_test_case=$testCase", "--assert-level=error", "--stop-time=$StopTime"
       )
   }
+  foreach ($testCase in 0..6) {
+    Invoke-GhdlWithMarker `
+      -Description "SPI sequencer command $testCase" `
+      -Marker "PASS: SPI sequencer command contract" `
+      -OutputFile (Join-Path $workRoot "seq-cmd-$testCase.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_sequencer",
+        "-gg_case=$testCase", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
+  foreach ($testCase in 0..2) {
+    Invoke-GhdlWithMarker `
+      -Description "SPI sequencer bus $testCase" `
+      -Marker "PASS: SPI sequencer physical bus contract" `
+      -OutputFile (Join-Path $workRoot "seq-bus-$testCase.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_seq_bus",
+        "-gg_case=$testCase", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
+  Invoke-GhdlWithMarker `
+    -Description "SPI sequencer with released slave" `
+    -Marker "PASS: SPI sequencer with released slave" `
+    -OutputFile (Join-Path $workRoot "seq-slave.txt") `
+    -Arguments @(
+      "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_seq_slave",
+      "--assert-level=error", "--stop-time=$StopTime"
+    )
+
+  foreach ($config in @("1501 3", "3300 7", "4000 0", "337 65535", "50000000 1")) {
+    $clockHz, $delayMs = $config.Split(" ")
+    Invoke-GhdlWithMarker `
+      -Description "SPI sequencer timer ($clockHz Hz, $delayMs ms)" `
+      -Marker "PASS: SPI sequencer timer contract" `
+      -OutputFile (Join-Path $workRoot "seq-timer-$clockHz-$delayMs.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_seq_timer",
+        "-gg_clock_hz=$clockHz", "-gg_delay_ms=$delayMs", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
+  $sequencerInvalidCases = @(
+    "PROGRAM_LENGTH", "PROGRAM_LENGTH", "PROGRAM_INDEX", "PROGRAM_INDEX", "PROGRAM_LENGTH"
+    "OPERAND_DEVICE", "OPERAND_FRAME", "OPERAND_FRAME", "OPERAND_TX", "OPERAND_PADDING"
+    "OPERAND_RX_WIDTH", "OPERAND_RX_WIDTH", "OPERAND_RX_RANGE", "OPERAND_RX_RANGE", "OPERAND_RX_ORDER"
+    "OPERAND_REG", "OPERAND_VALUE", "OPERAND_VALUE", "OPERAND_MASK", "OPERAND_MASK"
+    "OPERAND_MASK", "OPERAND_POLL", "OPERAND_POLL", "OPERAND_LOOP", "PROGRAM_LOOP_BEFORE_CFG"
+    "PROGRAM_LOOP_NESTED", "PROGRAM_LOOP_END", "PROGRAM_LOOP_EMPTY", "PROGRAM_LOOP_BODY", "PROGRAM_LOOP_TERMINAL"
+    "PROGRAM_CFG_REPEAT", "PROGRAM_TRAILING", "CONFIG_CAPACITY", "CONFIG_CAPACITY", "CONFIG_DEVICES"
+    "CONFIG_DEVICES", "CONFIG_DEVICES", "CONFIG_DEVICES", "PROGRAM_TRAILING", "PROGRAM_CFG_MISSING"
+    "PROGRAM_NO_TERMINAL", "FRAME_LITERAL_LENGTH", "FRAME_LITERAL_LENGTH", "FRAME_LITERAL_BINARY", "OPERAND_RX_ORDER"
+    "OPERAND_PADDING"
+  )
+  for ($testCase = 0; $testCase -lt $sequencerInvalidCases.Count; $testCase++) {
+    Invoke-GhdlExpectedFailure `
+      -Description "Invalid SPI sequencer case $testCase" `
+      -Expected "SPI_SEQ_$($sequencerInvalidCases[$testCase]):" `
+      -OutputFile (Join-Path $workRoot "seq-invalid-$testCase.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_seq_invalid",
+        "-gg_case=$testCase", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
 }
 catch {
   $runnerFailure = $_.Exception.Message
@@ -953,6 +1049,7 @@ if ($workspaceCleanupIssues.Count -gt 0) {
   )
 }
 
-Write-Host "VHDL-93 RTL analysis and synthesis passed (slave and four master configurations)."
-Write-Host "VHDL-2008 passed: eight slave, 13 master, two integration, and 17 expected-failure simulations."
+Write-Host "VHDL-93 RTL analysis and synthesis passed (slave, four master, and four sequencer configurations)."
+Write-Host "VHDL-2008 passed: eight slave, 13 master, two integration, and 17 existing expected-failure simulations."
+Write-Host "Sequencer passed: 16 functional and 46 expected-failure simulations."
 exit 0
