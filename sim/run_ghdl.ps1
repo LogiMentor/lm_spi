@@ -63,6 +63,7 @@ $rtl93Work = Join-Path $workRoot "rtl-93"
 $sim08Work = Join-Path $workRoot "sim-08"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 $locationPushed = $false
+$ghdlFailureExitCode = $null
 $outputDrainTimeoutMilliseconds = 10000
 $recoveryTimeoutMilliseconds = 10000
 $processTerminationWaitMilliseconds = 2000
@@ -568,6 +569,7 @@ function Invoke-GhdlChecked {
     -StandardOutput $result.StandardOutput `
     -StandardError $result.StandardError
   if ($result.ExitCode -ne 0) {
+    $script:ghdlFailureExitCode = $result.ExitCode
     throw "$Description failed with exit code $($result.ExitCode)."
   }
   return $result
@@ -598,6 +600,7 @@ function Invoke-GhdlSynthesisChecked {
     if ($result.StandardOutput.Length -gt 0) {
       [Console]::Out.Write($result.StandardOutput)
     }
+    $script:ghdlFailureExitCode = $result.ExitCode
     throw "$Description failed with exit code $($result.ExitCode)."
   }
 }
@@ -624,6 +627,7 @@ function Invoke-GhdlWithMarker {
     -StandardError $result.StandardError
 
   if ($result.ExitCode -ne 0) {
+    $script:ghdlFailureExitCode = $result.ExitCode
     throw "$Description failed with exit code $($result.ExitCode)."
   }
   if ($text -cmatch '\(assert(ion)? (error|failure)\):|simulation stopped by --stop-(time|delta)') {
@@ -1040,6 +1044,10 @@ if ($null -ne $runnerFailure) {
     $runnerFailure += " Workspace cleanup details: " + (
       ($workspaceCleanupIssues | Select-Object -Unique) -join " "
     )
+  }
+  if ($null -ne $ghdlFailureExitCode) {
+    [Console]::Error.WriteLine($runnerFailure)
+    exit $ghdlFailureExitCode
   }
   throw $runnerFailure
 }
