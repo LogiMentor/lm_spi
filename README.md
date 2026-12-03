@@ -80,7 +80,7 @@ the master clock.
 
 | Generic | Type | Default | Contract |
 | --- | --- | --- | --- |
-| `g_clk_freq_hz` | `positive` | required | Actual `clk_i` frequency in Hz, up to 2,147,483,647 |
+| `g_clk_freq_hz` | `positive` | required | Integer `clk_i` frequency in Hz, up to 2,147,483,647. See the rounding rule below. |
 | `g_max_frame_bits` | `natural` | `C_SPI_MAX_FRAME_BITS` (128) | Instantiated TX/RX width and maximum valid command length, 1 to 128 bits |
 | `g_devices` | `t_spi_device_array` | required | Ascending array of one to 256 device profiles, indexed contiguously from zero |
 
@@ -106,7 +106,7 @@ Zero timing defaults still provide the sequencing described below. Set
 frequency, polarity, and timing against the peripheral and board requirements.
 Elaboration rejects malformed arrays, capacities outside 1–128, CPOL, CPHA,
 or select polarity values other than `'0'` and `'1'`, requested frequencies
-above half of `g_clk_freq_hz`, and timing values beyond the supported range.
+outside the range below, and timing values beyond the supported range.
 
 ### Master ports
 
@@ -134,8 +134,10 @@ both `cmd_valid_i` and `cmd_ready_o` high. Hold VALID and every command field
 stable until that edge. The master captures the command at acceptance and
 allows one outstanding command. On a rising edge with both `rsp_valid_o`
 and `rsp_ready_i` high, the application consumes the response. The master
-holds VALID, data, and error stable until consumption. It keeps command READY
-low and the SPI bus deselected while the response is pending.
+holds VALID, data, and error stable until consumption. `rsp_data_o` and
+`rsp_cmd_error_o` are meaningful only while `rsp_valid_o` is high. Their values
+outside VALID are unspecified for application purposes. The master keeps
+command READY low and the SPI bus deselected while the response is pending.
 
 Valid commands assert a single select for exactly one full-duplex frame.
 There are exactly `N` SCK periods and `2*N` SCK edges under select, including
@@ -182,10 +184,24 @@ nominal_sck_hz     = g_clk_freq_hz / (2 * half_period_cycles)
 ```
 
 All consecutive transfer edges are spaced by `half_period_cycles`, giving
-50% nominal duty cycle and a frequency at or below the request. The master
-supports nanosecond parameters and rounded intervals up to 2,147,483,647 in
-their respective units. Requests for SCK above `g_clk_freq_hz / 2` fail
-elaboration.
+50% nominal duty cycle. `spi_freq_hz` is an integer upper-bound request.
+Elaboration accepts requests from 1 through `floor(g_clk_freq_hz / 2)` Hz and
+rejects larger requests with `SPI_MASTER_CONFIG_FREQ`. The achievable nominal
+SCK frequency is quantized by the integer half-period.
+
+With an even system clock, a request equal to half the system clock yields a
+one-cycle half-period. With an odd system clock, the physical half-clock rate
+lies between two integer requests. The upper integer is rejected, and the
+largest accepted request gives a two-cycle half-period. At 33,333,333 Hz,
+16,666,667 Hz is rejected. A request of 16,666,666 Hz is accepted and yields
+8,333,333.25 Hz nominal SCK.
+
+The master supports nanosecond parameters and rounded intervals up to
+2,147,483,647 in their respective units. If the actual system clock frequency
+is fractional in Hz, use a conservatively rounded-up value for
+`g_clk_freq_hz` to protect maximum-frequency and minimum-duration calculations.
+Account for board clock tolerance when selecting that value and account for
+clock uncertainty in timing analysis.
 
 Measured in `clk_i` cycles, a valid command has the following sequence.
 
@@ -199,20 +215,36 @@ Measured in `clk_i` cycles, a valid command has the following sequence.
    the next rising edge. Invalid commands publish their response on the
    acceptance edge and use the same response handshake.
 
-The master enforces a global inactive interval equal to the largest
-rounded `cs_inactive_ns` among its profiles. The countdown starts at select
-release and runs during response backpressure. Once the interval has ended
-and the response has been consumed, `cmd_ready_o` is high and `busy_o` is
-low. An already waiting command can be accepted on the next edge and
-asserts select one cycle later. With immediate response consumption, the
-minimum release-to-next-assertion gap is `max(4, inactive_cycles + 2)`
-system clocks.
+For a valid command, response VALID asserts
+`S + (2N - 1) × H + Hd + 2` cycles after command acceptance, where
+`S = max(1, setup_cycles)`, `H = half_period_cycles`,
+`Hd = max(1, hold_cycles)`, and `N = frame_bits`. Response backpressure can
+delay consumption and the next command. Initial assertion of response VALID
+has fixed latency for that frame and profile.
 
-Hold `rst_n_i` low across at least one rising `clk_i` edge before first use.
-READY, response VALID, and busy are masked low while reset is low. The edge
-sampling reset cancels any in-flight command, response, and inactive
-countdown. It clears the RX word and error, drives MOSI low, deselects every
-device, and restores SCK to device zero's CPOL. In RTL, the selects and SCK
+The master enforces a global inactive interval equal to the largest
+rounded `cs_inactive_ns` among its profiles. This interval can limit
+throughput for every device and delay acceptance of an already presented
+application or sequencer command. Time the interval from physical select
+release. With `B` additional response stall cycles, publication is at
+release + 1 and consumption is at release + `2 + B`. Command READY
+reasserts and busy goes low on release + `max(inactive_cycles, 2 + B)`.
+An already waiting valid command is accepted on the next rising edge and
+asserts select one cycle later. With immediate consumption, the
+release-to-next-assertion gap is `max(4, inactive_cycles + 2)` system clocks.
+
+Startup reset requires a running application clock. Hold `rst_n_i` low
+across at least one rising `clk_i` edge. The synchronous registers require
+that sampled edge even if reset has been held low throughout configuration.
+The master makes no guarantee about physical SPI output levels before the
+first rising `clk_i` edge sampling `rst_n_i = '0'`. While reset is low,
+the RTL intentionally masks command READY, response VALID, and busy low
+without waiting for a clock edge.
+
+The sampled reset edge cancels any in-flight command, response, and inactive
+countdown. The registered outputs settle after that edge. MOSI is low,
+every select is inactive, and SCK matches device zero's configured CPOL.
+The edge also clears the RX word and error. In RTL, the selects and SCK
 update together on the reset edge, so a change of SCK polarity occurs with
 all selects inactive. External output and trace skew can change the order a
 peripheral sees at its pins. An interrupted frame may already have caused
@@ -286,14 +318,18 @@ constant C_DEVICES : t_spi_device_array(0 to 1) := (
 
 Run the complete master and slave suite with `bash sim/run_ghdl.sh` or
 `./sim/run_ghdl.ps1`. Each runner analyzes VHDL-93 RTL and synthesizes the
-slave and master configurations of 1 device × 24 bits, 2 × 32, and 8 × 128.
-The VHDL-2008 suite checks the master at 1-, 24-, and 128-bit capacities
-with independent pin-level stimulus and a scoreboard. It includes
-mixed-mode device changes, divider and timing rounding, invalid commands,
-backpressure, and reset in each transfer stage. The integration test
-exchanges 16 full-duplex frames with eight released, fixed-width slaves
-sharing a resolved MISO bus. Each of the 11 invalid master configurations
-must fail with its expected diagnostic.
+slave and master configurations of 1 device × 24 bits, 2 × 32, 8 × 128,
+and 256 × 128. The VHDL-2008 suite checks 1-, 24-, and 128-bit capacities
+with independent pin-level stimulus and a scoreboard. It covers mixed-CPOL
+device changes, both frequency boundaries, invalid commands after nonzero
+RX, and reset in each transfer stage. It checks release, publication,
+consumption, READY, acceptance, and the next select edge for inactive
+intervals of 0, 1, 2, 3, 4, 5, 13, and 500 cycles under response stalls.
+The 256-device simulation exercises indices 0, 254, and 255 and checks all
+256 select outputs. Two shared-bus configurations, one per CPOL, exchange
+16 full-duplex frames in total with eight released, fixed-width slaves.
+Each of the 13 invalid master configurations must fail with its expected
+diagnostic.
 
 ### Master limitations and board integration
 
@@ -303,15 +339,76 @@ the continuous selected transfer. A longer stream requires a different
 interface or a peripheral protocol that permits independent frames. Register
 protocols and autonomous configuration programs belong in higher layers.
 
-The RTL samples MISO on the rising system clock edge that launches the
-capture edge on SCK, with no internal generated clock. Set I/O delay and
-timing constraints for SCK, MOSI, MISO, and every select. Budget peripheral
-clock-to-out time, board delays, pin skew, and MISO setup and hold for each
-device profile. When attaching `lm_spi_slave`, match its fixed word width
-and mode, preload its TX mailbox before select, and satisfy its application
-clock, CDC, and reset contract below. RTL simulation and generic GHDL
-synthesis establish logical behavior. Board validation and hardware timing
-closure depend on the target implementation.
+Before the first sampled master reset edge, FPGA configuration behavior,
+I/O technology, and board design can result in asserted active-low or
+active-high selects. Multiple unintentionally selected peripherals can
+contend on shared MISO or act on unintended SPI activity. The integrator
+must prevent unsafe selection during FPGA configuration and startup.
+External pull resistors can help while pins are high-impedance. An actively
+driven incorrect select level requires other protection, such as board-level
+output gating, peripheral reset control, or another target-specific measure.
+
+The RTL samples MISO on the rising `clk_i` edge that launches the external
+SCK capture transition. Use `Tclk` for the system-clock period and `H` for
+the SCK half-period in system-clock cycles. An ordinary MISO bit has
+approximately the following setup budget from the preceding SCK launch edge.
+
+```text
+H × Tclk >= tCO_SCK + tPCB_SCK + tVALID_slave + tPCB_MISO + tSETUP_FPGA + margin
+```
+
+- `tCO_SCK` is the FPGA clock-to-output delay to the SCK pin on the launch edge.
+- `tPCB_SCK` is SCK propagation from the FPGA pin to the peripheral.
+- `tVALID_slave` is the peripheral's launch-edge-to-MISO-valid delay.
+- `tPCB_MISO` is MISO propagation back to the FPGA pin.
+- `tSETUP_FPGA` is the FPGA's input setup requirement relative to the sampling clock.
+- `margin` covers clock uncertainty, skew, and other allowances in the target timing model.
+
+For CPHA=0, the first MISO bit must be ready from select assertion, before
+the first SCK edge. Its separate setup budget is based on the select path.
+
+```text
+max(1, setup_cycles) × Tclk >= tCO_SSEL + tPCB_SSEL + tSEL_to_MISO_valid + tPCB_MISO + tSETUP_FPGA + margin
+```
+
+`tCO_SSEL` is the FPGA clock-to-output delay to the select pin,
+`tPCB_SSEL` is select propagation to the peripheral, and
+`tSEL_to_MISO_valid` is the peripheral's select-to-MISO-valid delay. The
+return path, setup requirement, and margin have the same meanings as above.
+For CPHA=1, the first bit uses the SCK launch path from the leading to the
+trailing edge.
+
+Check hold separately with minimum delays. Verify that the earliest MISO
+transition or bus release after a sample reaches the FPGA only after its
+input hold requirement, including uncertainty and skew. Account for the next
+CPHA-specific launch edge, peripheral minimum output or disable delay,
+deselection, and the next device's earliest drive on a shared MISO bus.
+Budget bus release against the next selection to prevent electrical contention.
+
+Apply target-specific I/O constraints for the fastest applicable profile and
+the ranges of FPGA clock-to-output delays, PCB propagation on SCK, MOSI,
+MISO, and selects, peripheral output and input timing, FPGA input setup and
+hold, and clock uncertainty and skew. Verify the CPHA-specific edges for both
+directions. Any multicycle-path exception requires justification for the
+actual launch and capture relationship and its hold analysis. An accepted
+one-cycle half-period establishes a nominal divider setting. At 100 MHz it
+provides only 10 ns before the applicable propagation, device, and setup
+delays are deducted, so hardware feasibility depends on timing closure.
+
+When attaching `lm_spi_slave`, match its fixed word width and mode, preload
+its TX mailbox before select, and satisfy its application-clock, CDC, and
+reset contract below. The master can change CPOL between transactions with
+all selects inactive. Peripherals that require SCK at their own idle
+polarity throughout reset assertion and release cannot share one physical
+SCK with differing CPOL values under a simple common reset. Use same-CPOL
+groups, or provide board-specific clock routing or reset sequencing that
+satisfies each peripheral. Assert peripheral reset only once its select and
+clock pins are at the required levels.
+
+RTL simulation checks logical behavior and cycle timing. Generic GHDL
+synthesis checks elaboration and the synthesized structure. Vendor
+synthesis, technology mapping, static timing analysis, and hardware
+validation have not been performed.
 
 ## Quick start
 

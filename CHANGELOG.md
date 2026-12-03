@@ -13,8 +13,16 @@ unreleased changes under the heading below.
   variable-length full-duplex frames, and static per-device modes, bit orders,
   select polarities, clock rates, and timing.
 - Independent master pin-level verification, integration with the released
-  slave, invalid-configuration tests, and three concrete master synthesis
-  checks in the Bash and PowerShell regressions.
+  slave, invalid-configuration tests, and four concrete master synthesis
+  checks through 256 devices × 128 bits in the Bash and PowerShell regressions.
+- Cycle-exact inactive, reset recovery, and odd-clock boundary tests,
+  full-duplex boundary-device coverage, and shared-bus integration fixtures
+  grouped by CPOL.
+
+### Clarified
+
+- Master startup and reset guarantees, integer frequency limits, response
+  timing, and board-level setup, hold, and shared MISO requirements.
 
 ## 0.1.0 - 2026-08-10
 
