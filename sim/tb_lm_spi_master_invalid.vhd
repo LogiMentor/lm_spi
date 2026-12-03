@@ -16,7 +16,7 @@ use ieee.std_logic_1164.all;
 use work.lm_spi_master_pkg.all;
 
 entity tb_lm_spi_master_invalid is
-  generic (g_test_case : natural range 0 to 11 := 11);
+  generic (g_test_case : natural range 0 to 13 := 13);
 end entity tb_lm_spi_master_invalid;
 
 architecture a_tb of tb_lm_spi_master_invalid is
@@ -39,6 +39,8 @@ architecture a_tb of tb_lm_spi_master_invalid is
       when 6 => v_device.ssel_active_level := 'H';
       when 7 => v_device.spi_freq_hz := positive'high;
       when 8 => v_device.cs_setup_ns := 2_147_483_647;
+      when 11 => v_device.spi_freq_hz := 16_666_667;
+      when 12 => v_device.spi_freq_hz := 50_000_001;
       when others => null;
     end case;
     return (0 => v_device);
@@ -53,7 +55,8 @@ architecture a_tb of tb_lm_spi_master_invalid is
   end function f_case_value;
 
   constant C_DEVICES : t_spi_device_array := f_devices(g_test_case);
-  constant C_CLK_HZ : positive := f_case_value(g_test_case, 8, 2_147_483_647, 100_000_000);
+  constant C_CLK_HZ : positive := f_case_value(g_test_case, 8, 2_147_483_647,
+    f_case_value(g_test_case, 11, 33_333_333, 100_000_000));
   constant C_CAPACITY : natural := f_case_value(g_test_case, 9, 129, f_case_value(g_test_case, 10, 0, 32));
 begin
   inst_master : entity work.lm_spi_master

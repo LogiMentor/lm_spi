@@ -87,7 +87,10 @@ invalid_testbench_path="$script_dir/tb_lm_spi_slave_invalid.vhd"
 master_pkg_path="$repo_root/src/lm_spi_master_pkg.vhd"
 master_rtl_path="$repo_root/src/lm_spi_master.vhd"
 master_synth_path="$script_dir/lm_spi_master_synth.vhd"
-master_testbenches=(tb_lm_spi_master tb_lm_spi_master_invalid tb_lm_spi_master_slave)
+master_testbenches=(
+  tb_lm_spi_master tb_lm_spi_master_invalid tb_lm_spi_master_slave
+  tb_lm_spi_master_inactive tb_lm_spi_master_frequency
+)
 
 cleanup_path_is_safe() {
   local work_suffix
@@ -343,7 +346,18 @@ run_with_marker \
   "PASS: SPI master and released slaves" "$work_root/master-slave.txt" "SPI master/slave integration" \
   -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master_slave --assert-level=error "--stop-time=$stop_time"
 
-master_invalid_cases=(EMPTY START DIRECTION COUNT CPOL CPHA SSEL FREQ TIMING FRAME FRAME)
+for inactive in 0 1 2 3 4 5 13 500; do
+  run_with_marker \
+    "PASS: SPI master inactive timing" "$work_root/master-inactive-$inactive.txt" "SPI master inactive timing ($inactive cycles)" \
+    -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master_inactive \
+    "-gg_inactive=$inactive" --assert-level=error "--stop-time=$stop_time"
+done
+
+run_with_marker \
+  "PASS: SPI master frequency and timing boundaries" "$work_root/master-frequency.txt" "SPI master frequency and timing boundaries" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_master_frequency --assert-level=error "--stop-time=$stop_time"
+
+master_invalid_cases=(EMPTY START DIRECTION COUNT CPOL CPHA SSEL FREQ TIMING FRAME FRAME FREQ FREQ)
 for test_case in "${!master_invalid_cases[@]}"; do
   run_expected_failure \
     "SPI_MASTER_CONFIG_${master_invalid_cases[test_case]}:" \
@@ -354,4 +368,4 @@ done
 
 printf '%s\n' \
   "VHDL-93 RTL analysis and synthesis passed (slave and three master configurations)." \
-  "VHDL-2008 passed: eight slave, three master, one integration, and 15 expected-failure simulations."
+  "VHDL-2008 passed: eight slave, 12 master, one integration, and 17 expected-failure simulations."

@@ -48,7 +48,7 @@ architecture a_tb of tb_lm_spi_master is
 
   subtype t_frame is std_logic_vector(g_capacity - 1 downto 0);
   type t_lengths is array (natural range <>) of positive;
-  constant C_LENGTHS : t_lengths := (1, 2, 7, 8, 9, 12, 16, 24, 31, 32, 33, 63, 64, 127, 128);
+  constant C_LENGTHS : t_lengths := (1, 2, 7, 8, 9, 12, 16, 24, 31, 32, 33, 63, 64, 65, 127, 128);
   constant C_TX : std_logic_vector(127 downto 0) := x"F2B90CA4516D8EFA4DB370C65EA9DB96";
   constant C_RX : std_logic_vector(127 downto 0) := x"A851246BA3D0176E7F5E9CD27368A7EB";
 
@@ -332,14 +332,21 @@ begin
     end procedure p_transfer;
 
     procedure p_invalid (device : t_spi_device_index; nbits : t_spi_frame_length) is
-      variable v_sck  : std_logic := s_sck;
-      variable v_mosi : std_logic := s_mosi;
+      variable v_sck  : std_logic;
+      variable v_mosi : std_logic;
     begin
+      -- C_RX(0) is one. Seed each rejection class independently.
+      p_transfer(1, 1, 0);
+      v_sck := s_sck;
+      v_mosi := s_mosi;
       p_offer(device, nbits, C_TX(t_frame'range));
       p_accept;
       for i in 0 to 5 loop
-        assert s_rsp_valid = '1' and s_error = '1' and s_rx = (t_frame'range => '0') and
+        assert s_rsp_valid = '1' and s_error = '1' and
           s_busy = '1' and s_cmd_ready = '0' report "MASTER_INVALID_RESPONSE" severity failure;
+        assert s_rx = (t_frame'range => '0')
+          report "MASTER_INVALID_RX_NOT_ZERO device=" & integer'image(device) &
+            " length=" & integer'image(nbits) severity failure;
         assert s_ssel = C_SSEL_IDLE and s_sck = v_sck and s_mosi = v_mosi
           report "MASTER_INVALID_PIN_ACTIVITY" severity failure;
         p_tick;
@@ -349,6 +356,8 @@ begin
       s_rsp_ready <= '0';
       assert s_rsp_valid = '0' and s_cmd_ready = '1' and s_busy = '0'
         report "MASTER_INVALID_RECOVERY" severity failure;
+      assert s_ssel = C_SSEL_IDLE and s_sck = v_sck and s_mosi = v_mosi
+        report "MASTER_INVALID_PIN_ACTIVITY" severity failure;
       p_check_idle(1);
     end procedure p_invalid;
 

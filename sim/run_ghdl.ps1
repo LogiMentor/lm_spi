@@ -32,7 +32,10 @@ $invalidTestbenchPath = Join-Path $repoRoot "sim\tb_lm_spi_slave_invalid.vhd"
 $masterPkgPath = Join-Path $repoRoot "src\lm_spi_master_pkg.vhd"
 $masterRtlPath = Join-Path $repoRoot "src\lm_spi_master.vhd"
 $masterSynthPath = Join-Path $PSScriptRoot "lm_spi_master_synth.vhd"
-$masterTestbenches = @("tb_lm_spi_master", "tb_lm_spi_master_invalid", "tb_lm_spi_master_slave")
+$masterTestbenches = @(
+  "tb_lm_spi_master", "tb_lm_spi_master_invalid", "tb_lm_spi_master_slave",
+  "tb_lm_spi_master_inactive", "tb_lm_spi_master_frequency"
+)
 $masterSimPaths = @($masterTestbenches | ForEach-Object { Join-Path $PSScriptRoot "$_.vhd" })
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $workRoot = Join-Path (
@@ -851,8 +854,28 @@ try {
       "--assert-level=error", "--stop-time=$StopTime"
     )
 
+  foreach ($inactive in @(0, 1, 2, 3, 4, 5, 13, 500)) {
+    Invoke-GhdlWithMarker `
+      -Description "SPI master inactive timing ($inactive cycles)" `
+      -Marker "PASS: SPI master inactive timing" `
+      -OutputFile (Join-Path $workRoot "master-inactive-$inactive.txt") `
+      -Arguments @(
+        "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_master_inactive",
+        "-gg_inactive=$inactive", "--assert-level=error", "--stop-time=$StopTime"
+      )
+  }
+
+  Invoke-GhdlWithMarker `
+    -Description "SPI master frequency and timing boundaries" `
+    -Marker "PASS: SPI master frequency and timing boundaries" `
+    -OutputFile (Join-Path $workRoot "master-frequency.txt") `
+    -Arguments @(
+      "-r", "--std=08", "--workdir=$sim08Work", "tb_lm_spi_master_frequency",
+      "--assert-level=error", "--stop-time=$StopTime"
+    )
+
   $masterInvalidCases = @("EMPTY", "START", "DIRECTION", "COUNT", "CPOL", "CPHA",
-    "SSEL", "FREQ", "TIMING", "FRAME", "FRAME")
+    "SSEL", "FREQ", "TIMING", "FRAME", "FRAME", "FREQ", "FREQ")
   for ($testCase = 0; $testCase -lt $masterInvalidCases.Count; $testCase++) {
     Invoke-GhdlExpectedFailure `
       -Description "Invalid SPI master configuration $testCase" `
@@ -920,5 +943,5 @@ if ($workspaceCleanupIssues.Count -gt 0) {
 }
 
 Write-Host "VHDL-93 RTL analysis and synthesis passed (slave and three master configurations)."
-Write-Host "VHDL-2008 passed: eight slave, three master, one integration, and 15 expected-failure simulations."
+Write-Host "VHDL-2008 passed: eight slave, 12 master, one integration, and 17 expected-failure simulations."
 exit 0
