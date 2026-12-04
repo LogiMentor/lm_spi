@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "protocol": "spi",
+  "name": "board_config",
+  "clk_freq_hz": 100000,
+  "devices": {
+    "codec": {
+      "chip_select": 0,
+      "spi_freq_hz": 50000,
+      "msb_first": false,
+      "ssel_active_level": 1,
+      "register_address_bits": 12,
+      "register_groups": [
+        {
+          "first_register": "0xABC",
+          "last_register": "0xABC",
+          "register_data_bits": 16,
+          "register_data_byte_order": "lsb_first",
+          "access": {
+            "write": {"tx": [
+              {"constant": "0b10", "bits": 2},
+              {"field": "address", "offset_bits": 0, "bits": 4},
+              {"constant": 0, "bits": 2},
+              {"field": "address", "offset_bits": 4, "bits": 8},
+              {"field": "value", "offset_bits": 5, "bits": 7},
+              {"field": "value", "offset_bits": 12, "bits": 4},
+              {"field": "value", "offset_bits": 0, "bits": 5}
+            ]}
+          }
+        },
+        {
+          "first_register": "0x100",
+          "last_register": "0x100",
+          "register_data_bits": 16,
+          "register_data_byte_order": "msb_first",
+          "access": {"read": {"tx": [{"constant": "0x960001", "bits": 24}], "rx": {"offset_bits": 3}}}
+        },
+        {
+          "first_register": "0x101",
+          "last_register": "0x101",
+          "register_data_bits": 16,
+          "register_data_byte_order": "lsb_first",
+          "register_data_bit_order": "lsb_first",
+          "access": {"read": {"tx": [{"constant": "0x960002", "bits": 24}], "rx": {"offset_bits": 3}}}
+        },
+        {
+          "first_register": "0x102",
+          "last_register": "0x102",
+          "register_data_bits": 16,
+          "register_data_byte_order": "lsb_first",
+          "access": {"read": {"tx": [{"constant": "0x960003", "bits": 24}], "rx": {"offset_bits": 3}}}
+        },
+        {
+          "first_register": "0x103",
+          "last_register": "0x103",
+          "register_data_bits": 16,
+          "register_data_byte_order": "msb_first",
+          "register_data_bit_order": "lsb_first",
+          "access": {"read": {"tx": [{"constant": "0x960004", "bits": 24}], "rx": {"offset_bits": 3}}}
+        },
+        {
+          "first_register": "0x200",
+          "last_register": "0x20F",
+          "register_data_bits": 3,
+          "register_data_bit_order": "lsb_first",
+          "access": {"read": {"tx": [{"field": "address"}, {"constant": 1, "bits": 1}], "rx": {"offset_bits": 10}}}
+        },
+        {
+          "first_register": 0,
+          "last_register": 0,
+          "register_data_bits": 1,
+          "access": {"read": {"tx": [{"constant": 1, "bits": 1}], "rx": {"offset_bits": 0}}}
+        }
+      ]
+    }
+  },
+  "configuration": [
+    {"op": "write", "device": "codec", "register": "0xABC", "value": "0x1234"},
+    {"op": "read", "device": "codec", "register": "0x100", "id": 20},
+    {"op": "read", "device": "codec", "register": "0x101", "id": 21},
+    {"op": "read", "device": "codec", "register": "0x102", "id": 22},
+    {"op": "read", "device": "codec", "register": "0x103", "id": 23},
+    {"op": "read", "device": "codec", "register": "0x203", "id": 24},
+    {"op": "read", "device": "codec", "register": 0, "id": 25}
+  ]
+}
