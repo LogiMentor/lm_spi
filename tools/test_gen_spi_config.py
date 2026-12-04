@@ -8,6 +8,7 @@ import json
 import os
 import random
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -784,6 +785,93 @@ class CliTests(unittest.TestCase):
             b'"clk_freq_hz": 2, "devices": {}, "configuration": []}'
         )
         self.cli("validate", self.source.name, status=1, diagnostic="structural error: schema_version:")
+
+    def assert_rejected_input(self, source, diagnostic):
+        initial_paths = set(self.scratch.iterdir())
+        for command in ("validate", "inspect"):
+            self.cli(command, source, status=1, diagnostic=diagnostic)
+        generate = ("generate", source, "--output", self.output, "--force")
+        self.cli(*generate, status=1, diagnostic=diagnostic)
+        self.assertEqual(set(self.scratch.iterdir()), initial_paths)
+        self.output.write_bytes(b"keep this output")
+        self.cli(*generate, status=1, diagnostic=diagnostic)
+        self.assertEqual(self.output.read_bytes(), b"keep this output")
+        self.assertEqual(set(self.scratch.iterdir()), initial_paths | {self.output})
+
+    def test_directory_input(self):
+        source = self.scratch / "directory.json"
+        source.mkdir()
+        diagnostic = "input file error: 'directory.json':"
+        if os.name == "posix":
+            diagnostic += " input must be a regular file"
+        self.assert_rejected_input(source, diagnostic)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "named FIFO creation requires os.mkfifo")
+    def test_fifo_input_without_writer(self):
+        source = self.scratch / "fifo.json"
+        os.mkfifo(source)
+        self.assert_rejected_input(source, "input file error: 'fifo.json': input must be a regular file")
+
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX character device")
+    def test_character_device_input(self):
+        source = Path(os.devnull)
+        if not stat.S_ISCHR(source.stat().st_mode):
+            self.skipTest("the null device is not a character device")
+        self.assert_rejected_input(source, f"input file error: {source.name!r}: input must be a regular file")
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(socket, "AF_UNIX"), "requires a POSIX Unix-domain socket")
+    def test_unix_socket_input(self):
+        source = self.scratch / "sock"
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(source))
+            self.assert_rejected_input(source, "input file error: 'sock':")
+
+    def test_symlink_to_regular_input(self):
+        alias = self.scratch / "input link.json"
+        try:
+            alias.symlink_to(self.source)
+        except NotImplementedError:
+            self.skipTest("symbolic links are unavailable")
+        except OSError as error:
+            if error.errno in (errno.EACCES, errno.EPERM, errno.ENOSYS, errno.ENOTSUP):
+                self.skipTest(f"cannot create symbolic links here: {error}")
+            raise
+        self.assertEqual(self.cli("validate", alias), self.cli("validate", self.source))
+        self.assertEqual(self.cli("inspect", alias), INSPECT_GOLDEN)
+        self.assertIn("Generated", self.cli("generate", alias, "--output", self.output))
+        self.assertEqual(self.output.read_bytes(), GOLDEN.encode("utf-8"))
+
+    def test_missing_input(self):
+        self.assert_rejected_input(self.scratch / "missing.json", "input file error: 'missing.json':")
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX read permission bits")
+    def test_unreadable_input(self):
+        self.source.chmod(0)
+        self.addCleanup(self.source.chmod, 0o600)
+        if os.access(self.source, os.R_OK):
+            self.skipTest("current user can read files regardless of mode")
+        self.assert_rejected_input(self.source, "input file error: 'input board.json':")
+
+    def test_input_size_limit(self):
+        data = self.source.read_bytes().ljust(gen_spi_config.MAX_INPUT_BYTES, b" ")
+        self.source.write_bytes(data)
+        self.assertIn("Valid schema v1", self.cli("validate", self.source))
+        self.source.write_bytes(data + b" ")
+        self.assert_rejected_input(self.source, "JSON error: $: input exceeds 1 MiB")
+
+    def test_input_descriptor_closed_after_rejection(self):
+        descriptor = os.open(self.source, os.O_RDONLY)
+        try:
+            nonregular = os.stat_result((stat.S_IFIFO,) + (0,) * 9)
+            with patch.object(os, "open", return_value=descriptor), patch.object(os, "fstat", return_value=nonregular):
+                with self.assertRaisesRegex(ConfigError, "input must be a regular file"):
+                    load_program(self.source)
+            with self.assertRaises(OSError) as failure:
+                os.fstat(descriptor)
+            self.assertEqual(failure.exception.errno, errno.EBADF)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
 
     def test_write_unchanged_conflict_and_force(self):
         args = ("generate", self.source.name, "--output", self.output.name)

@@ -132,9 +132,16 @@ def parse_json(raw: bytes) -> object:
 
 
 def load_program(path: Path) -> "Program":
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        with path.open("rb") as source:
-            raw = source.read(MAX_INPUT_BYTES + 1)
+        descriptor = os.open(path, flags)
+        try:
+            if not S_ISREG(os.fstat(descriptor).st_mode):
+                raise ConfigError("input file error", ascii(path.name), "input must be a regular file")
+            with open(descriptor, "rb", closefd=False) as source:
+                raw = source.read(MAX_INPUT_BYTES + 1)
+        finally:
+            os.close(descriptor)
     except OSError as error:
         raise ConfigError("input file error", ascii(path.name), error.strerror or "unable to read") from None
     return normalize(parse_json(raw))
