@@ -4,7 +4,7 @@
 -- Project     : lm_spi
 -- Company     : LogiMentor Srl
 -------------------------------------------------------------------------------
--- Description: Literal chronological wire fixtures with a mode-0 peripheral.
+-- Description: Literal chronological wire fixtures with mode 0, 1, and 2 peripherals.
 -------------------------------------------------------------------------------
 -- Copyright 2026 LogiMentor Srl
 -- SPDX-License-Identifier: Apache-2.0
@@ -18,11 +18,18 @@ use work.lm_spi_seq_pkg.all;
 use work.board_config_pkg.all;
 
 entity tb_lm_spi_generated_frames is
-  generic (g_case : natural range 0 to 2 := 0);
+  generic (
+    g_case     : natural range 0 to 2 := 0;
+    g_spi_mode : natural range 0 to 2 := 0
+  );
 end entity tb_lm_spi_generated_frames;
 
 architecture a_tb of tb_lm_spi_generated_frames is
   constant C_PERIOD : time := 1 sec / C_CLK_FREQ_HZ;
+  -- The peripheral expects the mode selected by the test case, independently of C_DEVICES.
+  constant C_IDLE_BY_MODE : std_logic_vector(0 to 2) := "001";
+  constant C_SCK_IDLE : std_logic := C_IDLE_BY_MODE(g_spi_mode);
+  constant C_CAPTURE_TRAILING : boolean := g_spi_mode = 1;
   signal clk_sys : std_logic := '0';
   signal rst_n : std_logic := '0';
   signal s_stop : boolean := false;
@@ -69,19 +76,38 @@ begin
       v_selected := v_idle;
       v_selected(device) := active;
       wait on s_select;
-      assert s_select = v_selected and s_sck = '0'
-        report "wrong selected device, select polarity, or SCK idle" severity failure;
+      assert s_select = v_selected report "wrong selected device or select polarity" severity failure;
+      assert s_sck = C_SCK_IDLE
+        report "wrong SCK idle for SPI mode" & integer'image(g_spi_mode) severity failure;
       for bit_index in chronological_tx'range loop
-        s_miso <= chronological_rx(bit_index);
-        wait on s_sck, s_select;
-        assert rising_edge(s_sck) and s_select = v_selected and s_mosi = chronological_tx(bit_index)
-          report "wrong chronological MOSI or short frame at bit " & integer'image(bit_index) severity failure;
-        wait on s_sck, s_select;
-        assert falling_edge(s_sck) and s_select = v_selected
-          report "missing mode-0 trailing edge" severity failure;
+        if not C_CAPTURE_TRAILING then
+          -- The first bit launches with select, and later bits launch on the trailing edge.
+          assert s_mosi = chronological_tx(bit_index)
+            report "wrong chronological MOSI at launch, bit " & integer'image(bit_index) severity failure;
+          s_miso <= chronological_rx(bit_index);
+        end if;
+        wait on s_sck, s_select, s_mosi;
+        assert s_sck'event and s_sck = not C_SCK_IDLE and s_select = v_selected
+          report "wrong leading edge, off-edge MOSI launch, or short frame" severity failure;
+        if C_CAPTURE_TRAILING then
+          assert s_mosi = chronological_tx(bit_index)
+            report "wrong chronological MOSI at launch, bit " & integer'image(bit_index) severity failure;
+          s_miso <= chronological_rx(bit_index);
+        else
+          assert not s_mosi'event and s_mosi = chronological_tx(bit_index)
+            report "wrong chronological MOSI at capture, bit " & integer'image(bit_index) severity failure;
+        end if;
+        wait on s_sck, s_select, s_mosi;
+        assert s_sck'event and s_sck = C_SCK_IDLE and s_select = v_selected
+          report "wrong trailing edge, off-edge MOSI launch, or short frame" severity failure;
+        if C_CAPTURE_TRAILING then
+          assert not s_mosi'event and s_mosi = chronological_tx(bit_index)
+            report "wrong chronological MOSI at capture, bit " & integer'image(bit_index) severity failure;
+        end if;
       end loop;
-      wait on s_sck, s_select;
-      assert s_select = v_idle and s_sck = '0' report "extra bit or incorrect deselect" severity failure;
+      wait on s_sck, s_select, s_mosi;
+      assert s_select = v_idle and s_sck = C_SCK_IDLE and not s_sck'event and not s_mosi'event
+        report "extra bit or incorrect deselect" severity failure;
       s_miso <= 'Z';
     end procedure p_exchange;
 

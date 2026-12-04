@@ -32,6 +32,21 @@ RX_WORD_SELECT = re.compile(
     r"\s*\*\s*32\s*\+\s*31\s+downto\s*(?P=index)\s*\*\s*32\s*\)\s*;",
     re.IGNORECASE,
 )
+UNEXPECTED_CLOCK = re.compile(
+    r"\b(?:falling_edge|wait)\b|'\s*(?:event|active|last_event|last_active|stable|quiet|transaction|delayed)\b",
+    re.IGNORECASE,
+)
+RISING_CLOCK = re.compile(r"\brising_edge\b(?:\s*\(\s*([a-z]\w*)\s*\))?", re.IGNORECASE)
+
+SIMULATION_DIAGNOSTIC = re.compile(
+    r"^(?:(?:(?:[A-Za-z]:)?[^:\r\n]+:\d+:\d+:(?:@[^:\r\n]+:)?)?"
+    r"\((?:assert(?:ion)?|report) (?:error|failure)\):"
+    r"|(?:[A-Za-z]:)?[^:\r\n]+:\d+:\d+:\s*(?:error|failure):"
+    r"|(?:(?:(?:[A-Za-z]:)?[^:\r\n]*[/\\])?ghdl(?:-mcode|-llvm|-gcc)?(?:\.exe)?:\s*"
+    r"(?:error:|(?:info:\s*)?simulation stopped by --stop-(?:time|delta)\b))"
+    r"|simulation stopped by --stop-(?:time|delta)\b)",
+    re.MULTILINE,
+)
 
 
 def run(arguments, directory, *, stdout_only=False):
@@ -48,6 +63,7 @@ def run(arguments, directory, *, stdout_only=False):
 
 def verify_synthesis(netlist: str) -> None:
     source = VHDL_NON_CODE.sub(" ", netlist)
+
     def packed_rx_selection(match: re.Match[str]) -> str:
         # GHDL may pad the original RX words with one unused word before indexing.
         vector = match["vector"].lower()
@@ -58,9 +74,12 @@ def verify_synthesis(netlist: str) -> None:
     # Exponentiation and inequality are distinct tokens.
     if re.search(r"(?<!\*)\*(?!\*)|/(?![=])", arithmetic):
         raise RuntimeError("unexpected runtime multiplication or division in the synthesized top")
-    clocks = set(re.findall(r"rising_edge\s*\(\s*(\w+)", source, re.IGNORECASE))
+    unsupported = UNEXPECTED_CLOCK.search(source)
+    if unsupported:
+        raise RuntimeError(f"unexpected clock construct in the synthesized top: {unsupported[0]}")
+    clocks = {argument.lower() for argument in RISING_CLOCK.findall(source)}
     if clocks != {"clk_i"}:
-        raise RuntimeError(f"expected only clk_i clocked logic, found {sorted(clocks)}")
+        raise RuntimeError(f"expected only clk_i clocked logic in rising_edge calls, found {sorted(clocks)}")
 
 
 def simulate(ghdl: str, directory: Path, bench: str, marker: str, *generics: str) -> None:
@@ -69,6 +88,8 @@ def simulate(ghdl: str, directory: Path, bench: str, marker: str, *generics: str
     output = run([ghdl, "-r", "--std=93", bench, *generics,
                   "--assert-level=error", "--stop-time=40ms"], directory)
     print(output, end="")
+    if SIMULATION_DIAGNOSTIC.search(output):
+        raise RuntimeError(f"{bench} reported a GHDL error, failure, or simulation watchdog")
     verify_marker(output, marker)
 
 
@@ -98,18 +119,18 @@ def synthesize(ghdl: str, directory: Path) -> None:
     # Keep filesystem paths in GHDL diagnostics out of the VHDL lexer.
     netlist = run([ghdl, "--synth", "--std=93", "generated_config_top"], directory, stdout_only=True)
     verify_synthesis(netlist)
-    print(f"VHDL-93 synthesis passed ({directory.name}). Only clk_i clocks the netlist, "
-          "and no runtime timing multiplication or division was found.")
+    print(f"VHDL-93 synthesis passed ({directory.name}). Structural checks found rising_edge(clk_i), "
+          "with no unexpected edge or event constructs or arithmetic outside the packed RX select.")
 
 
-def boundary_fixture(scratch: Path, wide: bool) -> Path:
+def boundary_fixture(scratch: Path, wide: bool, *, spi_mode: int = 0) -> Path:
     register = 0x9B if wide else 0x96
     count = 256 if wide else 1
     tx = [{"field": "address"}]
     if wide:
         tx = [{"constant": "0x9601234589ABCDEF12345678", "bits": 96}, *tx, {"constant": 0, "bits": 24}]
     device = {
-        "spi_freq_hz": 50000, "msb_first": not wide, "register_address_bits": 8,
+        "spi_freq_hz": 50000, "spi_mode": spi_mode, "msb_first": not wide, "register_address_bits": 8,
         "register_data_bits": 32 if wide else 8,
         "access": {"read": {"tx": tx, "rx": {"offset_bits": 5 if wide else 0}}},
     }
@@ -125,7 +146,7 @@ def boundary_fixture(scratch: Path, wide: bool) -> Path:
         "devices": {f"d{index}": {**device, "chip_select": index} for index in reversed(range(count))},
         "configuration": operations,
     }
-    source = scratch / ("wide.json" if wide else "high_pc.json")
+    source = scratch / ("wide.json" if wide else f"high_pc_mode_{spi_mode}.json")
     source.write_bytes((json.dumps(root) + "\n").encode("utf-8"))
     return source
 
@@ -165,6 +186,14 @@ def regression(ghdl: str, scratch: Path) -> None:
         directory = analyze(ghdl, scratch, label, source)
         simulate(ghdl, directory, "tb_lm_spi_generated_frames", "JSON-generated SPI frame self-check passed",
                  f"-gg_case={case_number}")
+        synthesize(ghdl, directory)
+
+    for spi_mode in (1, 2):
+        label = f"256 instructions, SPI mode {spi_mode}"
+        print(f"Running JSON-generated SPI frame case ({label})", flush=True)
+        directory = analyze(ghdl, scratch, label, boundary_fixture(scratch, wide=False, spi_mode=spi_mode))
+        simulate(ghdl, directory, "tb_lm_spi_generated_frames", "JSON-generated SPI frame self-check passed",
+                 "-gg_case=1", f"-gg_spi_mode={spi_mode}")
         synthesize(ghdl, directory)
 
 
