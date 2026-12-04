@@ -1,0 +1,20 @@
+Valid schema v1 SPI program board_config (board_config_pkg), 2 devices, 12 instructions, periodic, frame capacity 32 bits
+System clock 50000000 Hz, global inactive interval 10 clocks
+
+CS  DEVICE  MODE  MASTER ORDER  ACTIVE  REQ HZ   NOM HZ       HALF CLK  SETUP NS  HOLD NS  INACTIVE NS  SETUP CLK  HOLD CLK  INACTIVE CLK
+0   'adc'   0     msb_first     0       5000000  5000000      5         40        40       100          2          2         5
+1   'pll'   3     lsb_first     0       2000000  25000000/13  13        80        80       200          4          4         10
+
+ PC  SOURCE                    INSTRUCTION
+  0  startup_delay_ms          DELAY  delay=100 ms
+  1  configuration[0]          WRITE  'adc' @ 0  register=0x00000005  tx=0x051234 (24 bits)
+  2  configuration[0].verify   VERIFY  'adc' @ 0  register=0x00000005  tx=0x85000000 (32 bits)  rx_offset=16 rx_bits=16 rx_order=rx_field_msb_first  expected=0x00001234  mask=0x0000FFFF
+  3  configuration[1]          WRITE  'adc' @ 0  register=0x00000006  tx=0x063456 (24 bits)
+  4  configuration[1].verify   VERIFY  'adc' @ 0  register=0x00000006  tx=0x86000000 (32 bits)  rx_offset=16 rx_bits=16 rx_order=rx_field_msb_first  expected=0x00003456  mask=0x0000FFFF
+  5  configuration[2]          WAIT_UNTIL  'pll' @ 1  register=0x00000003  tx=0b1010110000000 (13 bits)  rx_offset=7 rx_bits=6 rx_order=rx_field_lsb_first  expected=0x00000001  mask=0x00000001  poll=10 ms  timeout=500 ms
+  6  (end of configuration)    CONFIG_DONE
+  7  monitoring                LOOP_BEGIN
+  8  monitoring.operations[0]  READ  'adc' @ 0  register=0x00000003  tx=0x83000000 (32 bits)  rx_offset=16 rx_bits=16 rx_order=rx_field_msb_first  id=0
+  9  monitoring.operations[1]  READ  'adc' @ 0  register=0x00000004  tx=0x84000000 (32 bits)  rx_offset=16 rx_bits=16 rx_order=rx_field_msb_first  id=1
+ 10  monitoring.operations[2]  READ  'adc' @ 0  register=0x00000005  tx=0x85000000 (32 bits)  rx_offset=16 rx_bits=16 rx_order=rx_field_msb_first  id=2
+ 11  monitoring.interval_ms    LOOP_END  loop=1000 ms

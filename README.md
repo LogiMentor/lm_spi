@@ -38,6 +38,7 @@ selected.
 - [Repository layout](#repository-layout)
 - [SPI master](#spi-master)
 - [Autonomous SPI sequencer](#autonomous-spi-sequencer)
+- [JSON configuration generator](#json-configuration-generator)
 - [Slave quick start](#quick-start)
 - [Generics](#generics)
 - [Public interface](#public-interface)
@@ -65,6 +66,9 @@ selected.
 | `src/lm_spi_seq_pkg.vhd` | Sequencer instruction, frame, and diagnostic types |
 | `src/lm_spi_sequencer.vhd` | Autonomous instruction, polling, and monitoring controller |
 | `examples/sequencer/` | Complete static program and master integration |
+| `examples/config/board_config.json` | Schema-v1 source for the same fictional board program |
+| `tools/gen_spi_config.py` | Standalone JSON-to-VHDL compiler |
+| `sim/run_config_regression.py` | Generator and generated-program RTL regression |
 | `sim/tb_lm_spi_sequencer.vhd` | Independent master-interface and application scoreboard |
 | `sim/spi_seq_register_model.vhd`, `sim/tb_lm_spi_seq_bus.vhd` | Physical bus integration with independent behavioral peripherals |
 | `sim/tb_lm_spi_seq_slave.vhd` | Sequencer-to-master-to-released-slave integration |
@@ -717,6 +721,357 @@ controller. Profiles, instructions, frame contents, and RX layouts are
 static. There is no runtime program loading or branching. Board-level
 timing and peripheral compatibility depend on the selected master
 profiles and each peripheral's interface requirements.
+
+## JSON configuration generator
+
+The offline compiler turns a schema-v1 JSON description into a static VHDL-93
+program for the existing SPI sequencer and master. Use Python 3.10 or later.
+The script uses the standard library and runs directly from this repository
+without an installation step. Its CLI, application operations, program
+expansion, and SOURCE labels follow the LogiMentor I2C generator conventions.
+
+```text
+python tools/gen_spi_config.py validate examples/config/board_config.json
+python tools/gen_spi_config.py inspect examples/config/board_config.json
+python tools/gen_spi_config.py generate examples/config/board_config.json --output board_config_pkg.vhd
+python tools/gen_spi_config.py generate examples/config/board_config.json --output board_config_pkg.vhd --force
+```
+
+`validate` reports the schema version, protocol, package name, device count,
+expanded instruction count, finite or periodic mode, and frame capacity.
+`inspect` adds physical timing and a PC/SOURCE instruction listing.
+`generate` performs the same validation before publishing deterministic UTF-8
+VHDL with LF line endings and a final newline.
+
+### Schema-v1 program
+
+| Field | Required | Values |
+| --- | --- | --- |
+| `schema_version` | Yes | JSON integer `1`. |
+| `protocol` | Yes | String `"spi"`. |
+| `name` | Yes | Lowercase VHDL-93 basic identifier stem. It starts with an ASCII letter, uses lowercase letters, digits and single internal underscores, and produces `<name>_pkg`. The emitted identifier must avoid reserved words and existing design-unit names. |
+| `clk_freq_hz` | Yes | System clock in Hz, integer 1–2,147,483,647. Each profile must also satisfy the SCK limit below. |
+| `devices` | Yes | Object of one to 256 named physical profiles. |
+| `configuration` | Yes | Ordered array of operations. It may be empty. |
+| `startup_delay_ms` | No | Integer 0–65,535. Omitted or zero means no initial delay instruction. |
+| `monitoring` | No | Object containing `interval_ms` and `operations`. Its presence selects periodic mode. |
+
+The input must resolve to a readable regular file encoded as UTF-8
+without a BOM and at most 1 MiB. Symbolic links to regular files are
+accepted. Duplicate keys, unknown fields, nonstandard numeric tokens,
+and excessively deep JSON are errors. JSON integer fields reject
+booleans, strings, and floats.
+Logical addresses, data, masks, and group endpoints accept nonnegative
+JSON integers or `0x`-prefixed hexadecimal strings. TX constants additionally
+accept `0b`-prefixed binary strings. Both prefixes are case-insensitive.
+Diagnostic paths escape aliases and keys containing unusual characters.
+
+### Physical device profiles and timing
+
+Use each nonempty, case-sensitive device alias as a key under `devices` and
+as the `device` argument of an operation. Declare one physical profile per
+chip select. The unique indices must form `0..device_count-1`. Each index
+selects the corresponding `spi_ssel_o` bit and `C_DEVICES` entry. Object
+order has no effect on the generated array. Every declared device remains in
+the array, including devices unused by the program.
+
+| Physical field | Required | Values and defaults |
+| --- | --- | --- |
+| `chip_select` | Yes | Integer 0–255. |
+| `spi_freq_hz` | Yes | Positive integer up to `floor(clk_freq_hz / 2)`. |
+| `spi_mode` | No | Integer 0–3, default 0. Modes 0, 1, 2, and 3 set CPOL/CPHA to 00, 01, 10, and 11. |
+| `msb_first` | No | JSON boolean, default `true`. Controls master serialization. |
+| `ssel_active_level` | No | Integer 0 or 1, default 0. |
+| `cs_setup_ns` | No | Integer 0–2,147,483,647 ns, default 0. |
+| `cs_hold_ns` | No | Integer 0–2,147,483,647 ns, default 0. |
+| `cs_inactive_ns` | No | Integer 0–2,147,483,647 ns, default 0. |
+
+The master applies `H = ceil(clk_freq_hz / (2 * spi_freq_hz))` cycles per
+SCK half-period. The requested frequency limit is rounded **down** for an
+odd system clock. Each requested select interval converts independently to
+`ceil(clk_freq_hz * timing_ns / 1_000_000_000)` cycles and must fit
+0–2,147,483,647 cycles. Effective setup and hold each have a one-cycle
+minimum. The global inactive interval is the largest rounded inactive
+requirement among all profiles.
+
+The compiler uses integer arithmetic for these checks and emits the
+requested physical parameters for the master to apply. Inspect shows the
+clock, requested frequencies and times, half-periods, effective select
+cycles, per-device inactive cycles, global inactive cycles, and frame
+capacity. Nominal SCK is the exact ratio `clk_freq_hz / (2 * H)`, written
+as an integer or reduced fraction in Hz. This describes nominal RTL
+behavior. FPGA I/O timing, board propagation, peripheral timing, and clock
+uncertainty require implementation and board validation.
+
+### Logical formats, register groups, and access direction
+
+| Format field | Location | Values and defaults |
+| --- | --- | --- |
+| `register_address_bits` | Device, required | Integer 1–32. |
+| `register_address_bit_order` | Device | `"msb_first"` (default) or `"lsb_first"`. |
+| `register_address_byte_order` | Device | `"msb_first"` or `"lsb_first"`, according to the width rules below. |
+| `register_data_bits` | Default or group, required for each | Integer 1–32. |
+| `register_data_bit_order` | Default or group | `"msb_first"` (default) or `"lsb_first"`. |
+| `register_data_byte_order` | Default or group | `"msb_first"` or `"lsb_first"`, according to the width rules below. |
+| `access` | Default or group, required for each | Object with `read`, `write`, or both. |
+| `register_groups` | Device, optional | Array of nonoverlapping inclusive address intervals. Each includes the group fields below. |
+
+The default data format and access fields are siblings of the physical
+fields in a device object. The group data format and access fields sit
+inside the group object. A groups-only device omits the default fields
+and supplies at least one group. Every declared format and template is
+validated, including unused definitions.
+
+| Additional group field | Required | Values |
+| --- | --- | --- |
+| `first_register` | Yes | Inclusive lower endpoint within the device address width. |
+| `last_register` | Yes | Inclusive upper endpoint within the device address width, at least `first_register`. |
+
+For a register operation, the compiler resolves the device and checks
+the logical address width before selecting the matching group. Adjacent
+intervals are permitted. Declaration order is immaterial. Values outside
+every group use the default or fail validation when it is absent. A group
+defines its full data format and directions independently. It uses the
+device's address format and physical profile. A read-only group within a
+read/write device supports only READ, VERIFY, and WAIT_UNTIL. A write-only
+group supports WRITE with verification omitted or false.
+
+Bit order applies to the whole field at widths other than 16, 24, and
+32. Byte order is forbidden for non-byte-aligned widths, optional and
+inert for eight bits, and required for 16, 24, and 32 bits. At those
+multibyte widths, byte order selects the byte sequence and bit order
+selects the bit sequence within each byte. Use the full
+`register_address_byte_order` and `register_data_byte_order` names.
+
+### TX templates and RX fields
+
+| Object | Required fields | Meaning |
+| --- | --- | --- |
+| `access.write` | `tx` | The exact frame for WRITE. |
+| `access.read` | `tx`, `rx` | The exact frame and RX description for READ, VERIFY, WAIT_UNTIL, and automatic VERIFY. |
+| `rx` | `offset_bits` | Zero-based chronological index of the first received bit in a contiguous field of the resolved data width. |
+| TX constant segment | `constant`, `bits` | Unsigned constant fitting a width of 1–128. It is padded with leading zeros and emitted MSB-first on the wire. |
+| TX complete field segment | `field` | `"address"` or, for writes, `"value"`. |
+| TX partial field segment | `field`, `offset_bits`, `bits` | A positive-length slice wholly inside the complete logical field. The offset is measured after logical bit and byte ordering, from the first chronological bit. |
+
+The compiler concatenates `tx` segments left to right. Their declared
+widths give the exact frame length, which must be 1–128 bits. The address
+bits must appear exactly once and write value bits must appear exactly
+once. Slices can be separated by constants and placed in any order.
+A singleton group may omit the entire address field when an opcode
+already identifies its register. Any address bits that do appear still
+require complete coverage. In either case the logical address remains
+in the instruction and result metadata.
+
+For N bits the compiler packs the first chronological bit at N−1 and
+the last at zero, with upper padding zero. Logical bit and byte order
+determines each field's chronological sequence. Constants specify wire
+bits directly. The sequencer adapts the canonical frame to master
+serialization at elaboration. The same canonical `0x96` frame produces
+the same physical bits with either `msb_first` setting.
+
+The RX field can start anywhere its complete contiguous width fits
+inside the frame, including a non-byte-aligned offset. The sequencer
+normalizes the field to a right-aligned 32-bit logical word. Up to eight
+bits or any non-byte-aligned width uses the whole-field order designated
+by the logical bit order. Whole-byte multibyte fields use the following
+mapping.
+
+| Byte order | Bit order | VHDL RX order | Chronological bits for `0x1234` |
+| --- | --- | --- | --- |
+| MSB | MSB | `rx_field_msb_first` | `0x1234` |
+| LSB | LSB | `rx_field_lsb_first` | `0x2C48` |
+| LSB | MSB | `rx_little_endian_bytes_msb_first` | `0x3412` |
+| MSB | LSB | `rx_big_endian_bytes_lsb_first` | `0x482C` |
+
+### Operations and program expansion
+
+| `op` | Required fields besides `op` | Optional fields and rules |
+| --- | --- | --- |
+| `write` | `device`, `register`, `value` | `verify` omitted or `false` emits only WRITE. `true` adds VERIFY with a full-width mask. `{"mask": "0x00FF"}` adds VERIFY with the specified mask. |
+| `read` | `device`, `register`, `id` | Result ID is an integer 0–255. IDs may repeat. |
+| `verify` | `device`, `register`, `expected`, `mask` | Expected and mask fit the data width. The mask is nonzero. |
+| `delay` | `delay_ms` | Integer 0–65,535. Configuration only. |
+| `wait_until` | `device`, `register`, `expected`, `mask`, `poll_interval_ms`, `timeout_ms` | Comparison uses the same rules as VERIFY. Poll interval and timeout are integers 1–65,535 ms, including intervals longer than the timeout. |
+
+All logical values must fit the resolved format. Automatic VERIFY
+compiles the applicable read template and RX descriptor independently,
+using the original logical write value and its mask. Both access
+directions must be available. Poll deadlines and monitoring cadence
+follow the [sequencer timing contract](#timing-completion-and-reset).
+
+| Monitoring field | Required when present | Values |
+| --- | --- | --- |
+| `interval_ms` | Yes | Start-to-start period, integer 1–65,535. |
+| `operations` | Yes | Nonempty ordered array of register operations. DELAY is excluded. |
+
+Expansion emits an initial DELAY for positive `startup_delay_ms`, the
+configuration operations, and exactly one CONFIG_DONE. Finite programs
+end with END_PROGRAM. Periodic programs end with LOOP_BEGIN, the
+expanded monitoring body, and LOOP_END. These structural instructions
+are implicit. The expanded program must contain 2–256 instructions,
+including automatic verifies and structure. Frame capacity is the
+greatest frame length used by any expanded instruction, or one if there
+are no transactions. Unused valid templates have no effect on capacity.
+
+Each instruction's PC is its zero-based position. Use `inspect` to map
+`error_pc_o` to a JSON operation such as `configuration[0].verify` or
+`monitoring.operations[2]`. Configuration completion and program end
+appear as `(end of configuration)` and `(end of program)`. Startup and
+monitoring structure use `startup_delay_ms`, `monitoring`, and
+`monitoring.interval_ms`. SOURCE exists only in inspection. The listing
+shows the exact wire length, uses binary for non-nibble-aligned frames,
+and reports the RX, comparison, result ID, or timer operands used by
+each instruction.
+
+### Worked examples
+
+The canonical [board configuration](examples/config/board_config.json)
+reproduces the 12-instruction handwritten example at 50 MHz, with a
+32-bit frame capacity. Both profiles are fictional.
+
+| Example | Template and observed frame |
+| --- | --- |
+| ADC write | The write bit `0`, seven address bits, and 16-bit MSB-first value compile register 5 and value `0x1234` to `0x051234` in 24 clocks. |
+| ADC read and automatic VERIFY | The read bit `1`, seven address bits, eight dummy bits, and sixteen zero TX bits compile register 5 to `0x85000000`. The 16-bit RX field begins at offset 16. |
+| PLL poll | The opcode `101`, three address bits, and seven zero TX bits compile register 3 to `1010110000000` in 13 clocks. Read six bits from offset seven in logical LSB-first order. |
+| Group-specific access | In [the group fixture](sim/generated_groups.json), one physical select handles a 16-bit write-only register, four 16-bit read-only formats, a 3-bit read-only range, and a 1-bit read-only fixed register. Register `0x203` selects the 3-bit RX field at offset 10 of the 13-bit frame. |
+| Fixed-register opcode | The same fixture defines a singleton interval `0..0` with TX `1` and a 1-bit RX field at offset zero. The opcode selects the register and the result still carries register zero. |
+
+To split a 12-bit MSB-first address around reserved wire bits, use this
+write template with a 16-bit MSB-first value.
+
+```json
+{"tx": [
+  {"constant": "0b10", "bits": 2},
+  {"field": "address", "offset_bits": 0, "bits": 4},
+  {"constant": 0, "bits": 2},
+  {"field": "address", "offset_bits": 4, "bits": 8},
+  {"field": "value"}
+]}
+```
+
+Address `0xABC` and value `0x1234` yield
+`10 | 1010 | 00 | 10111100 | 0001001000110100`, or `0xA8BC1234` in
+32 clocks. For the split-value write in the group fixture, select
+LSB-first **byte** order and MSB-first **bit** order. The complete
+logical value `0x1234` starts as `0011010000010010`. Replacing the whole
+value with slices `(offset_bits, bits)` of `(5, 7)`, `(12, 4)`, and
+`(0, 5)` produces `1000001 | 0010 | 00110`, giving `0xA8BC8246`
+with the same split address and constants.
+
+### Generated package and integration
+
+The package exposes these four constants.
+
+| Constant | Type | Use |
+| --- | --- | --- |
+| `C_CLK_FREQ_HZ` | `positive` | `g_clk_freq_hz` on both instances. |
+| `C_FRAME_BITS` | `positive` | `g_max_frame_bits` on both instances. |
+| `C_DEVICES` | `t_spi_device_array` | `g_devices` on both instances, indexed from zero. |
+| `C_PROGRAM` | `t_spi_program` | `g_program` on the sequencer, indexed from PC zero. |
+
+Analyze the two public packages, the two cores, the generated package,
+and [the integration top](sim/generated_config_top.vhd) in that order.
+The top connects command/response ports directly, uses the same
+generated physical constants for both cores, and exposes the SPI,
+result, configuration, and error interfaces.
+The example imports `board_config_pkg`. If you change the JSON `name`,
+change the top's `use work.board_config_pkg.all;` to import the
+corresponding `<name>_pkg`.
+
+```text
+ghdl -a --std=93 src/lm_spi_master_pkg.vhd src/lm_spi_seq_pkg.vhd src/lm_spi_master.vhd src/lm_spi_sequencer.vhd board_config_pkg.vhd sim/generated_config_top.vhd
+ghdl --synth --std=93 generated_config_top
+```
+
+Each register instruction spells out the device, logical address,
+canonical frame, and frame length. Nibble-aligned frames use exact
+hexadecimal literals, and other frame lengths use exact binary
+strings. Unused upper bits are zero-filled by `f_frame`. The package
+uses the library constructors and static constants throughout.
+Instantiate the design with the specified system clock and follow the
+[master board guidance](#master-limitations-and-board-integration).
+
+The compiler validates structure and representability. Confirm actual
+peripheral commands, timing, select behavior, and field layouts against
+the peripheral documentation. Schema v1 covers one static frame per
+attempt and one contiguous RX field. Pipelined or dependent transactions,
+disjoint RX fields, runtime arithmetic, and scripted or expressive
+configuration fall outside that contract.
+
+### Output publication and diagnostics
+
+The generator rejects destination symlinks, nonregular files, and
+aliases of the input, including hard links. It compares an existing
+regular destination to the complete output. Identical bytes are
+reported as `Unchanged`, preserving the existing entry and metadata.
+Different contents require `--force`.
+
+The complete new file is staged in the destination directory. The
+default mode publishes it with an atomic hard link that fails if
+another file has appeared at the same path. A concurrent identical
+file is kept and reported as `Unchanged`. A different concurrent file
+is kept and reported as an error. When hard linking fails, the
+diagnostic distinguishes unsupported filesystems from ambiguous
+permission errors. Use a destination with hard-link support for this
+mode. FAT, exFAT, network drives, and macOS lack verification here.
+
+With `--force`, the final directory entry is inspected again before
+atomic replacement, which can replace a regular file created by another
+process during generation. For a trusted destination directory, this preserves
+the input and leaves hard links to the old output inode intact. The
+entry can change after the final check. Avoid concurrent path renames
+when using force. On POSIX, new files use mode `0666` masked by the
+process umask. Forced replacement of an existing file carries over
+its read/write permission bits and clears execute and special bits.
+Replacement creates a new file, so ownership, extended attributes and
+Windows ACLs follow filesystem behavior.
+
+Use a trusted destination directory. Atomic publication makes the
+complete file visible at once. The generator provides no crash
+durability guarantee and uses no `fsync` protocol. It normally cleans up
+staging files after publication or failure, but abrupt termination such
+as `SIGKILL` can leave a staging file behind. Cleanup errors are
+reported separately and the primary result is preserved.
+Exit status is 0 for success, 1 for input, validation, or output
+failure, and 2 for CLI usage errors. Errors go to stderr with categories
+and contextual paths such as `devices.adc.access.read.rx.offset_bits`.
+
+### Generator verification
+
+These commands work in Bash and PowerShell. The first two need only
+Python. The complete generator regression also requires GHDL on PATH
+or via `--ghdl`. Standalone RTL regression commands remain independent
+of Python.
+
+```text
+python -B -m unittest discover -s tools -p "test_gen_spi_config.py"
+python -B -m unittest discover -s sim -p "test_run_config_regression.py"
+python -B sim/run_config_regression.py
+```
+
+The regression runs strict schema, independent chronological bit-oracle,
+golden byte, subprocess CLI, permission, and atomic publication tests.
+The oracle runs 350 base configurations under both physical master
+serialization settings, for 700 program instances.
+It generates VHDL in a temporary directory, checks canonical board
+equivalence, and simulates physical transactions with the existing
+sequencer and master. It uses a separate 100 kHz board JSON with matching
+simulation clock and scaled device and application timing. It checks
+verify and timeout failures, periodic backpressure, split fields, all
+four logical RX orders, SPI modes 0 through 3, 1-, 13-, and 128-bit
+frames, device 255, and finite completion at END_PROGRAM at PC 255.
+The runner limits each direct subprocess to 120 seconds and requires
+each simulation to exit successfully with exactly one success marker
+and no GHDL error, failure, or simulation watchdog diagnostic.
+Six generated programs also receive VHDL-93 synthesis checks. The
+checker requires `rising_edge(clk_i)` and flags unexpected clock
+expressions, falling-edge and event-based constructs, and multiplication
+or division outside the recognized packed RX word selection. GHDL 6
+can express that selection as indexing by a constant stride of 32.
+The checks cover the text forms expected in the generated netlists.
+FPGA resource mapping and hardware timing verification are target-specific.
 
 ## Quick start
 
