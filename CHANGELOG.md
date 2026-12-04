@@ -9,6 +9,13 @@ unreleased changes under the heading below.
 
 ### Added
 
+- Deterministic schema-v1 SPI configuration compiler with a standard-library
+  Python CLI, physical timing inspection, split-field frames, register groups,
+  and static VHDL-93 program and device constants.
+- Fictional ADC and PLL JSON example, generated-package integration top,
+  cross-platform CLI and atomic-publication tests, and generated-program
+  pin-level simulation and synthesis checks.
+
 - Standalone VHDL-93 SPI master with a single outstanding ready/valid command,
   variable-length full-duplex frames, and static per-device modes, bit orders,
   select polarities, clock rates, and timing.
