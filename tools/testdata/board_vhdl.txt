@@ -1,0 +1,138 @@
+--=============================================================================
+-- Module Name : board_config_pkg
+-- Static program for lm_spi_seq_pkg (JSON schema 1).
+--=============================================================================
+
+library ieee;
+use ieee.std_logic_1164.all;
+
+use work.lm_spi_master_pkg.all;
+use work.lm_spi_seq_pkg.all;
+
+package board_config_pkg is
+  constant C_CLK_FREQ_HZ : positive := 50000000;
+  constant C_FRAME_BITS  : positive := 32;
+  constant C_DEVICES     : t_spi_device_array(0 to 1) := (
+    0 => f_device_config(
+      spi_freq_hz       => 5000000,
+      cpol              => '0',
+      cpha              => '0',
+      msb_first         => true,
+      ssel_active_level => '0',
+      cs_setup_ns       => 40,
+      cs_hold_ns        => 40,
+      cs_inactive_ns    => 100
+    ),
+    1 => f_device_config(
+      spi_freq_hz       => 2000000,
+      cpol              => '1',
+      cpha              => '1',
+      msb_first         => false,
+      ssel_active_level => '0',
+      cs_setup_ns       => 80,
+      cs_hold_ns        => 80,
+      cs_inactive_ns    => 200
+    )
+  );
+  constant C_PROGRAM     : t_spi_program(0 to 11) := (
+    0 => f_instruction(
+      opcode   => op_delay,
+      delay_ms => 100
+    ),
+    1 => f_instruction(
+      opcode     => op_write,
+      device     => 0,
+      reg_addr   => x"00000005",
+      tx_frame   => f_frame(x"051234"),
+      frame_bits => 24
+    ),
+    2 => f_instruction(
+      opcode     => op_verify,
+      device     => 0,
+      reg_addr   => x"00000005",
+      tx_frame   => f_frame(x"85000000"),
+      frame_bits => 32,
+      rx_offset  => 16,
+      rx_bits    => 16,
+      rx_order   => rx_field_msb_first,
+      value      => x"00001234",
+      mask       => x"0000FFFF"
+    ),
+    3 => f_instruction(
+      opcode     => op_write,
+      device     => 0,
+      reg_addr   => x"00000006",
+      tx_frame   => f_frame(x"063456"),
+      frame_bits => 24
+    ),
+    4 => f_instruction(
+      opcode     => op_verify,
+      device     => 0,
+      reg_addr   => x"00000006",
+      tx_frame   => f_frame(x"86000000"),
+      frame_bits => 32,
+      rx_offset  => 16,
+      rx_bits    => 16,
+      rx_order   => rx_field_msb_first,
+      value      => x"00003456",
+      mask       => x"0000FFFF"
+    ),
+    5 => f_instruction(
+      opcode     => op_wait_until,
+      device     => 1,
+      reg_addr   => x"00000003",
+      tx_frame   => f_frame("1010110000000"),
+      frame_bits => 13,
+      rx_offset  => 7,
+      rx_bits    => 6,
+      rx_order   => rx_field_lsb_first,
+      value      => x"00000001",
+      mask       => x"00000001",
+      poll_ms    => 10,
+      timeout_ms => 500
+    ),
+    6 => f_instruction(
+      opcode => op_config_done
+    ),
+    7 => f_instruction(
+      opcode => op_loop_begin
+    ),
+    8 => f_instruction(
+      opcode     => op_read,
+      device     => 0,
+      reg_addr   => x"00000003",
+      tx_frame   => f_frame(x"83000000"),
+      frame_bits => 32,
+      rx_offset  => 16,
+      rx_bits    => 16,
+      rx_order   => rx_field_msb_first,
+      result_id  => 0
+    ),
+    9 => f_instruction(
+      opcode     => op_read,
+      device     => 0,
+      reg_addr   => x"00000004",
+      tx_frame   => f_frame(x"84000000"),
+      frame_bits => 32,
+      rx_offset  => 16,
+      rx_bits    => 16,
+      rx_order   => rx_field_msb_first,
+      result_id  => 1
+    ),
+    10 => f_instruction(
+      opcode     => op_read,
+      device     => 0,
+      reg_addr   => x"00000005",
+      tx_frame   => f_frame(x"85000000"),
+      frame_bits => 32,
+      rx_offset  => 16,
+      rx_bits    => 16,
+      rx_order   => rx_field_msb_first,
+      result_id  => 2
+    ),
+    11 => f_instruction(
+      opcode  => op_loop_end,
+      loop_ms => 1000
+    )
+  );
+end package board_config_pkg;

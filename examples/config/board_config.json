@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "protocol": "spi",
+  "name": "board_config",
+  "clk_freq_hz": 50000000,
+  "devices": {
+    "adc": {
+      "chip_select": 0,
+      "spi_freq_hz": 5000000,
+      "spi_mode": 0,
+      "msb_first": true,
+      "ssel_active_level": 0,
+      "cs_setup_ns": 40,
+      "cs_hold_ns": 40,
+      "cs_inactive_ns": 100,
+      "register_address_bits": 7,
+      "register_data_bits": 16,
+      "register_data_byte_order": "msb_first",
+      "access": {
+        "write": {
+          "tx": [
+            {"constant": "0b0", "bits": 1},
+            {"field": "address"},
+            {"field": "value"}
+          ]
+        },
+        "read": {
+          "tx": [
+            {"constant": "0b1", "bits": 1},
+            {"field": "address"},
+            {"constant": 0, "bits": 8},
+            {"constant": 0, "bits": 16}
+          ],
+          "rx": {"offset_bits": 16}
+        }
+      }
+    },
+    "pll": {
+      "chip_select": 1,
+      "spi_freq_hz": 2000000,
+      "spi_mode": 3,
+      "msb_first": false,
+      "ssel_active_level": 0,
+      "cs_setup_ns": 80,
+      "cs_hold_ns": 80,
+      "cs_inactive_ns": 200,
+      "register_address_bits": 3,
+      "register_data_bits": 6,
+      "register_data_bit_order": "lsb_first",
+      "access": {
+        "read": {
+          "tx": [
+            {"constant": "0b101", "bits": 3},
+            {"field": "address"},
+            {"constant": 0, "bits": 7}
+          ],
+          "rx": {"offset_bits": 7}
+        }
+      }
+    }
+  },
+  "startup_delay_ms": 100,
+  "configuration": [
+    {"op": "write", "device": "adc", "register": 5, "value": "0x1234", "verify": true},
+    {"op": "write", "device": "adc", "register": 6, "value": "0x3456", "verify": true},
+    {
+      "op": "wait_until",
+      "device": "pll",
+      "register": 3,
+      "expected": "0x01",
+      "mask": "0x01",
+      "poll_interval_ms": 10,
+      "timeout_ms": 500
+    }
+  ],
+  "monitoring": {
+    "interval_ms": 1000,
+    "operations": [
+      {"op": "read", "device": "adc", "register": 3, "id": 0},
+      {"op": "read", "device": "adc", "register": 4, "id": 1},
+      {"op": "read", "device": "adc", "register": 5, "id": 2}
+    ]
+  }
+}
