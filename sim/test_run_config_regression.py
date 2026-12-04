@@ -40,6 +40,26 @@ class SynthesisTests(unittest.TestCase):
         """
         verify_synthesis(netlist)
 
+    def test_accepts_ghdl_packed_rx_word_selection(self):
+        for select in (
+            "rx <= s_rx_words (to_integer ( (1 => n101)) * 32 + 31 downto to_integer ( (1 => n101)) * 32);",
+            "padded <= (31 downto 0 => 'X') & s_rx_words;\n"
+            "rx <= padded (to_integer (unsigned (sel)) * 32 + 31 downto to_integer (unsigned (sel)) * 32);",
+        ):
+            verify_synthesis(f"if rising_edge(clk_i) then {select} end if;")
+
+    def test_packed_rx_exception_still_rejects_other_arithmetic(self):
+        selection = "rx <= s_rx_words (to_integer(unsigned(sel)) * 32 + 31 downto to_integer(unsigned(sel)) * 32);"
+        for wrong in (
+            selection.replace("s_rx_words", "delay_table"),
+            selection.replace("* 32", "* 16"),
+            selection.replace("+ 31", "+ 30"),
+            selection.replace("downto to_integer(unsigned(sel))", "downto to_integer(unsigned(other_sel))"),
+            selection + " period <= clock_hz / spi_hz;",
+        ):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(RuntimeError, "runtime multiplication or division"):
+                verify_synthesis(f"if rising_edge(clk_i) then {wrong} end if;")
+
     def test_still_rejects_unexpected_clocks(self):
         with self.assertRaisesRegex(RuntimeError, "expected only clk_i clocked logic"):
             verify_synthesis("if rising_edge(other_clock) then result <= a /= b; end if;")

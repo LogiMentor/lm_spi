@@ -1052,9 +1052,10 @@ verify and timeout failures, periodic backpressure, split fields, all
 four logical RX orders, 1-, 13-, and 128-bit frames, device 255, and
 finite completion at END_PROGRAM at PC 255. Four generated programs
 also receive VHDL-93 synthesis checks for the system clock and absence
-of runtime multiply/divide operators. These checks cover synthesized
-structure. FPGA resource mapping and hardware timing verification are
-target-specific.
+of runtime timing multiplication and division. GHDL 6 can express
+packed RX word selection as indexing by a constant stride of 32. The
+netlist check recognizes that data selection separately. FPGA resource
+mapping and hardware timing verification are target-specific.
 
 ## Quick start
 

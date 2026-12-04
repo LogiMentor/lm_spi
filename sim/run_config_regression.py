@@ -25,6 +25,15 @@ VHDL_NON_CODE = re.compile(
 )
 
 
+# GHDL 6 emits a constant stride when selecting a packed 32-bit RX word.
+RX_WORD_SELECT = re.compile(
+    r"\b\w+\s*<=\s*(?P<vector>\w+)\s*\(\s*"
+    r"(?P<index>to_integer\s*\(\s*(?:unsigned\s*\(\s*\w+\s*\)|\(\s*\d+\s*=>\s*\w+\s*\))\s*\))"
+    r"\s*\*\s*32\s*\+\s*31\s+downto\s*(?P=index)\s*\*\s*32\s*\)\s*;",
+    re.IGNORECASE,
+)
+
+
 def run(arguments, directory, *, stdout_only=False):
     result = subprocess.run(
         arguments, cwd=directory, stdout=subprocess.PIPE,
@@ -39,9 +48,16 @@ def run(arguments, directory, *, stdout_only=False):
 
 def verify_synthesis(netlist: str) -> None:
     source = VHDL_NON_CODE.sub(" ", netlist)
+    def packed_rx_selection(match: re.Match[str]) -> str:
+        # GHDL may pad the original RX words with one unused word before indexing.
+        vector = match["vector"].lower()
+        padded = rf"\b{re.escape(vector)}\s*<=\s*\(\s*31\s+downto\s+0\s*=>\s*\)\s*&\s*s_rx_words\s*;"
+        return " " if vector == "s_rx_words" or re.search(padded, source, re.IGNORECASE) else match[0]
+
+    arithmetic = RX_WORD_SELECT.sub(packed_rx_selection, source)
     # Exponentiation and inequality are distinct tokens.
-    if re.search(r"(?<!\*)\*(?!\*)|/(?![=])", source):
-        raise RuntimeError("runtime multiplication or division in the synthesized top")
+    if re.search(r"(?<!\*)\*(?!\*)|/(?![=])", arithmetic):
+        raise RuntimeError("unexpected runtime multiplication or division in the synthesized top")
     clocks = set(re.findall(r"rising_edge\s*\(\s*(\w+)", source, re.IGNORECASE))
     if clocks != {"clk_i"}:
         raise RuntimeError(f"expected only clk_i clocked logic, found {sorted(clocks)}")
@@ -83,7 +99,7 @@ def synthesize(ghdl: str, directory: Path) -> None:
     netlist = run([ghdl, "--synth", "--std=93", "generated_config_top"], directory, stdout_only=True)
     verify_synthesis(netlist)
     print(f"VHDL-93 synthesis passed ({directory.name}). Only clk_i clocks the netlist, "
-          "and there are no runtime multiply or divide operators.")
+          "and no runtime timing multiplication or division was found.")
 
 
 def boundary_fixture(scratch: Path, wide: bool) -> Path:
