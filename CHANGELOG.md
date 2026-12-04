@@ -18,11 +18,24 @@ unreleased changes under the heading below.
 - Cycle-exact inactive, reset recovery, and odd-clock boundary tests,
   full-duplex boundary-device coverage, and shared-bus integration fixtures
   grouped by CPOL.
+- Autonomous VHDL-93 SPI sequencer for static configuration, verification,
+  polling, and periodic monitoring, with chronological frames and configurable
+  RX field extraction.
+- Two-device integration example, command and physical-bus simulations,
+  sequencer timer and invalid-program checks, and four sequencer synthesis
+  fixtures in both native runners.
+- Cycle-exact polling coverage for deadline ties, intervals that outlast the
+  timeout, and response timing with a sampled command stall. The sequencer
+  regression also executes through PC 255, addresses device 255, and
+  verifies RX routing and reset with a high-PC result pending.
 
 ### Clarified
 
 - Master startup and reset guarantees, integer frequency limits, response
   timing, and board-level setup, hold, and shared MISO requirements.
+- Static sequencer elaboration constraints, RX routing and synthesis
+  limitations, and the binary register metadata required of a future
+  deterministic SPI generator.
 
 ## 0.1.0 - 2026-08-10
 

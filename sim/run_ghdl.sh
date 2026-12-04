@@ -92,6 +92,22 @@ master_testbenches=(
   tb_lm_spi_master_inactive tb_lm_spi_master_frequency
 )
 
+sequencer_rtl_paths=(
+  "$repo_root/src/lm_spi_seq_pkg.vhd"
+  "$repo_root/src/lm_spi_sequencer.vhd"
+  "$repo_root/examples/sequencer/example_program_pkg.vhd"
+  "$repo_root/examples/sequencer/example_sequencer.vhd"
+  "$repo_root/sim/lm_spi_sequencer_synth.vhd"
+)
+sequencer_testbenches=(
+  tb_lm_spi_sequencer tb_lm_spi_seq_bus tb_lm_spi_seq_timer
+  tb_lm_spi_seq_invalid tb_lm_spi_seq_slave
+)
+sequencer_sim_paths=("$script_dir/spi_seq_register_model.vhd")
+for testbench in "${sequencer_testbenches[@]}"; do
+  sequencer_sim_paths+=("$script_dir/$testbench.vhd")
+done
+
 cleanup_path_is_safe() {
   local work_suffix
 
@@ -234,7 +250,7 @@ run_ghdl_capture \
 run_ghdl_capture \
   "VHDL-93 RTL analysis" "$work_root/rtl-93-analysis.txt" true \
   -a --std=93 -Wall --warn-error "--workdir=$rtl_93_work" \
-  "$rtl_path" "$master_pkg_path" "$master_rtl_path" "$master_synth_path"
+  "$rtl_path" "$master_pkg_path" "$master_rtl_path" "$master_synth_path" "${sequencer_rtl_paths[@]}"
 
 run_ghdl_capture \
   "VHDL-93 synthesis" "$work_root/rtl-93-synthesis.txt" false \
@@ -249,6 +265,16 @@ for config in "1 24" "2 32" "8 128" "256 128"; do
     "-gg_device_count=$devices" "-gg_max_frame_bits=$bits" lm_spi_master_synth
 done
 
+run_ghdl_capture \
+  "VHDL-93 heterogeneous sequencer synthesis" "$work_root/sequencer-example.vhd" false \
+  --synth --std=93 "--workdir=$rtl_93_work" example_sequencer
+
+for fixture in 0 1 2; do
+  run_ghdl_capture \
+    "VHDL-93 sequencer synthesis (fixture $fixture)" "$work_root/sequencer-synthesis-$fixture.vhd" false \
+    --synth --std=93 "--workdir=$rtl_93_work" "-gg_case=$fixture" lm_spi_sequencer_synth
+done
+
 master_sim_paths=()
 for testbench in "${master_testbenches[@]}"; do
   master_sim_paths+=("$script_dir/$testbench.vhd")
@@ -259,7 +285,8 @@ run_ghdl_capture \
   "$work_root/sim-08-analysis.txt" true \
   -a --std=08 "--workdir=$sim_08_work" \
   "$rtl_path" "$master_pkg_path" "$master_rtl_path" \
-  "$testbench_path" "$invalid_testbench_path" "${master_sim_paths[@]}"
+  "${sequencer_rtl_paths[@]}" "$testbench_path" "$invalid_testbench_path" \
+  "${master_sim_paths[@]}" "${sequencer_sim_paths[@]}"
 run_ghdl_capture \
   "VHDL-2008 testbench elaboration" \
   "$work_root/sim-08-elaboration.txt" true \
@@ -269,7 +296,7 @@ run_ghdl_capture \
   "$work_root/sim-08-invalid-elaboration.txt" true \
   -e --std=08 "--workdir=$sim_08_work" tb_lm_spi_slave_invalid
 
-for testbench in "${master_testbenches[@]}"; do
+for testbench in "${master_testbenches[@]}" "${sequencer_testbenches[@]}"; do
   run_ghdl_capture \
     "VHDL-2008 $testbench elaboration" "$work_root/$testbench-elaboration.txt" true \
     -e --std=08 "--workdir=$sim_08_work" "$testbench"
@@ -375,6 +402,53 @@ for test_case in "${!master_invalid_cases[@]}"; do
     "-gg_test_case=$test_case" --assert-level=error "--stop-time=$stop_time"
 done
 
+for test_case in {0..12}; do
+  run_with_marker \
+    "PASS: SPI sequencer command contract" "$work_root/seq-cmd-$test_case.txt" "SPI sequencer command $test_case" \
+    -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_sequencer \
+    "-gg_case=$test_case" --assert-level=error "--stop-time=$stop_time"
+done
+
+for test_case in 0 1 2; do
+  run_with_marker \
+    "PASS: SPI sequencer physical bus contract" "$work_root/seq-bus-$test_case.txt" "SPI sequencer bus $test_case" \
+    -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_seq_bus \
+    "-gg_case=$test_case" --assert-level=error "--stop-time=$stop_time"
+done
+
+run_with_marker \
+  "PASS: SPI sequencer with released slave" "$work_root/seq-slave.txt" "SPI sequencer with released slave" \
+  -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_seq_slave --assert-level=error "--stop-time=$stop_time"
+
+for config in "1501 3" "3300 7" "4000 0" "337 65535" "50000000 1"; do
+  read -r hz ms <<<"$config"
+  run_with_marker \
+    "PASS: SPI sequencer timer contract" "$work_root/seq-timer-$hz-$ms.txt" "SPI sequencer timer ($hz Hz, $ms ms)" \
+    -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_seq_timer \
+    "-gg_clock_hz=$hz" "-gg_delay_ms=$ms" --assert-level=error "--stop-time=$stop_time"
+done
+
+sequencer_invalid_cases=(
+  PROGRAM_LENGTH PROGRAM_LENGTH PROGRAM_INDEX PROGRAM_INDEX PROGRAM_LENGTH
+  OPERAND_DEVICE OPERAND_FRAME OPERAND_FRAME OPERAND_TX OPERAND_PADDING
+  OPERAND_RX_WIDTH OPERAND_RX_WIDTH OPERAND_RX_RANGE OPERAND_RX_RANGE OPERAND_RX_ORDER
+  OPERAND_REG OPERAND_VALUE OPERAND_VALUE OPERAND_MASK OPERAND_MASK
+  OPERAND_MASK OPERAND_POLL OPERAND_POLL OPERAND_LOOP PROGRAM_LOOP_BEFORE_CFG
+  PROGRAM_LOOP_NESTED PROGRAM_LOOP_END PROGRAM_LOOP_EMPTY PROGRAM_LOOP_BODY PROGRAM_LOOP_TERMINAL
+  PROGRAM_CFG_REPEAT PROGRAM_TRAILING CONFIG_CAPACITY CONFIG_CAPACITY CONFIG_DEVICES
+  CONFIG_DEVICES CONFIG_DEVICES CONFIG_DEVICES PROGRAM_TRAILING PROGRAM_CFG_MISSING
+  PROGRAM_NO_TERMINAL FRAME_LITERAL_LENGTH FRAME_LITERAL_LENGTH FRAME_LITERAL_BINARY OPERAND_RX_ORDER
+  OPERAND_PADDING
+)
+for test_case in "${!sequencer_invalid_cases[@]}"; do
+  run_expected_failure \
+    "SPI_SEQ_${sequencer_invalid_cases[test_case]}:" \
+    "$work_root/seq-invalid-$test_case.txt" "Invalid SPI sequencer case $test_case" \
+    -r --std=08 "--workdir=$sim_08_work" tb_lm_spi_seq_invalid \
+    "-gg_case=$test_case" --assert-level=error "--stop-time=$stop_time"
+done
+
 printf '%s\n' \
-  "VHDL-93 RTL analysis and synthesis passed (slave and four master configurations)." \
-  "VHDL-2008 passed: eight slave, 13 master, two integration, and 17 expected-failure simulations."
+  "VHDL-93 RTL analysis and synthesis passed (slave, four master, and four sequencer configurations)." \
+  "VHDL-2008 passed: eight slave, 13 master, two integration, and 17 existing expected-failure simulations." \
+  "Sequencer passed: 22 functional and 46 expected-failure simulations."

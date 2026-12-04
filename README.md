@@ -1,7 +1,8 @@
 # lm_spi
 
-`lm_spi` provides two reusable, dependency-free VHDL cores. Use
-`lm_spi_master` to exchange full-duplex frames with SPI peripherals and
+`lm_spi` provides three reusable, dependency-free VHDL cores. Use
+`lm_spi_master` to exchange full-duplex frames with SPI peripherals,
+`lm_spi_sequencer` to execute autonomous device programs, and
 `lm_spi_slave` to expose an application to an external SPI controller.
 
 This README defines the public interfaces and integration contracts. The RTL
@@ -36,6 +37,7 @@ selected.
 
 - [Repository layout](#repository-layout)
 - [SPI master](#spi-master)
+- [Autonomous SPI sequencer](#autonomous-spi-sequencer)
 - [Slave quick start](#quick-start)
 - [Generics](#generics)
 - [Public interface](#public-interface)
@@ -60,6 +62,14 @@ selected.
 | `sim/tb_lm_spi_master_invalid.vhd` | Master expected-failure configuration checks |
 | `sim/tb_lm_spi_master_slave.vhd` | Master integration with the released slave |
 | `sim/lm_spi_master_synth.vhd` | Concrete master profiles for GHDL synthesis |
+| `src/lm_spi_seq_pkg.vhd` | Sequencer instruction, frame, and diagnostic types |
+| `src/lm_spi_sequencer.vhd` | Autonomous instruction, polling, and monitoring controller |
+| `examples/sequencer/` | Complete static program and master integration |
+| `sim/tb_lm_spi_sequencer.vhd` | Independent master-interface and application scoreboard |
+| `sim/spi_seq_register_model.vhd`, `sim/tb_lm_spi_seq_bus.vhd` | Physical bus integration with independent behavioral peripherals |
+| `sim/tb_lm_spi_seq_slave.vhd` | Sequencer-to-master-to-released-slave integration |
+| `sim/tb_lm_spi_seq_timer.vhd`, `sim/tb_lm_spi_seq_invalid.vhd` | Timer and static validation regressions |
+| `sim/lm_spi_sequencer_synth.vhd` | Finite and boundary synthesis fixtures |
 | `src/lm_spi_slave.vhd` | Synthesizable public SPI slave RTL |
 | `sim/tb_lm_spi_slave.vhd` | Self-checking functional regression |
 | `sim/tb_lm_spi_slave_invalid.vhd` | Expected-failure generic checks |
@@ -410,6 +420,304 @@ synthesis checks elaboration and the synthesized structure. Vendor
 synthesis, technology mapping, static timing analysis, and hardware
 validation have not been performed.
 
+## Autonomous SPI sequencer
+
+Use `lm_spi_sequencer` to configure peripherals, verify register values,
+poll status fields, and publish periodic reads from a static program. The
+sequencer executes instructions and owns the application timers. The
+independent `lm_spi_master` owns chip select, SCK, MOSI, MISO, and physical
+timing. Every register instruction uses one complete physical frame per
+attempt, with one chip-select assertion and one command/response pair.
+Give the sequencer exclusive use of the master while `busy_o` is high,
+including between frames.
+
+Analyze `src/lm_spi_master_pkg.vhd` first. Analyze
+`src/lm_spi_seq_pkg.vhd` before `src/lm_spi_sequencer.vhd` and your
+program package. For the complete example, analyze `src/lm_spi_master.vhd`
+and `examples/sequencer/example_program_pkg.vhd` before
+`examples/sequencer/example_sequencer.vhd`. The two synthesizable cores
+share the application clock and reset.
+
+### Sequencer generics and ports
+
+| Generic | Type and contract |
+| --- | --- |
+| `g_clk_freq_hz` | Positive system-clock frequency in Hz, up to 2,147,483,647. |
+| `g_max_frame_bits` | Frame capacity from 1 to 128, default 128. Sets the command and response bus widths. |
+| `g_devices` | `t_spi_device_array`. Static profiles indexed from 0, with 1 to 256 entries. The sequencer uses each selected profile's serialization order. The master validates physical settings and implements timing. |
+| `g_program` | `t_spi_program`. Constant instruction array indexed from 0, with 2 to 256 entries. |
+
+Both instances require the same clock-frequency, frame-capacity, and
+device-profile constants. The instances have independent generics and
+cannot verify this match. The example uses common constants for both
+generic maps.
+
+| Port(s) | Direction | Type and contract |
+| --- | --- | --- |
+| `clk_i`, `rst_n_i` | in | `std_logic`. Rising-edge system clock and active-low synchronous reset shared with the master. |
+| `cmd_valid_o`, `cmd_ready_i` | out, in | `std_logic`. Connect directly to the master's `cmd_valid_i` and `cmd_ready_o`. |
+| `cmd_device_o`, `cmd_nbits_o` | out | `t_spi_device_index`, `t_spi_frame_length`. Connect to the corresponding master inputs. |
+| `cmd_data_o` | out | `std_logic_vector(g_max_frame_bits - 1 downto 0)`. Right-aligned numerical master TX data. |
+| `rsp_valid_i`, `rsp_cmd_error_i` | in | `std_logic`. Connect to the corresponding master outputs. |
+| `rsp_data_i` | in | Same width as `cmd_data_o`. Right-aligned numerical master RX data. |
+| `rsp_ready_o` | out | `std_logic`. Connect directly to the master's `rsp_ready_i`. |
+| `busy_o` | out | High during execution, handshakes, waits, and result backpressure. Low in reset and in either terminal state. |
+| `delay_wait_o` | out | High in explicit DELAY, polling-interval, and monitoring-interval wait states. Comparison/dispatch has its own cycle, so a one-clock polling interval can leave this output low. |
+| `cfg_done_o` | out | High from CONFIG_DONE until reset, including after a later terminal failure. |
+| `done_o`, `error_o` | out | Mutually exclusive sticky finite success and terminal failure flags. |
+| `error_code_o`, `error_pc_o` | out | `t_spi_seq_error`, `t_spi_pc`. Code and zero-based instruction index, valid when `error_o` is high. |
+| `error_expected_o`, `error_observed_o` | out | `t_spi_word`. Full normalized comparison words, zero for master command errors. |
+| `result_valid_o`, `result_ready_i` | out, in | `std_logic`. A rising edge with both high consumes one result. |
+| `result_id_o`, `result_dev_o` | out | `t_spi_result_id`, `t_spi_device_index`. Application-defined ID and configured device index. |
+| `result_reg_o`, `result_data_o` | out | `t_spi_word`. Logical register address and normalized received data. |
+
+The sequencer holds command VALID, device, length, and TX data through
+acceptance. It consumes exactly one response on a rising edge with
+response VALID and READY high. The master can continue its inactive
+interval after response consumption, leaving the following command
+pending. The sequencer reads the response payload only on its valid
+handshake.
+
+READ publishes the tuple `(result_id_o, result_dev_o, result_reg_o,
+result_data_o)` after consuming the response. The master's successful
+response follows physical select release. While the application holds
+READY low, the tuple and VALID remain stable, the program counter remains
+on the READ, and the sequencer presents no command. The chip selects
+remain inactive. Different READs can share an ID, including consecutive
+reads of different devices or logical registers. VERIFY and WAIT_UNTIL
+consume values internally.
+
+### Static program format
+
+Use an ascending, zero-based array of `t_spi_instruction` records. The
+named-argument `f_instruction` constructor produces the same record as
+a handwritten aggregate.
+
+| Field | Type or range | Default |
+| --- | --- | --- |
+| `opcode` | `t_spi_opcode` | Required |
+| `device` | `t_spi_device_index`, 0..255 | 0 |
+| `reg_addr`, `value`, `mask` | `t_spi_word`, 32 bits | `x"00000000"` |
+| `tx_frame` | `t_spi_frame`, 128 bits | All zeros |
+| `frame_bits` | `t_spi_frame_length`, 0..128 | 0 |
+| `rx_offset` | `t_spi_frame_offset`, 0..128 | 0 |
+| `rx_bits` | `t_spi_data_length`, descriptor range 0..128. RX operations require 1..32. | 0 |
+| `rx_order` | `t_spi_rx_order` | `rx_field_msb_first` |
+| `delay_ms`, `poll_ms`, `timeout_ms`, `loop_ms` | `t_spi_ms`, 0..65,535 ms | 0 |
+| `result_id` | `t_spi_result_id`, 0..255 | 0 |
+
+The common register operands are `device`, `reg_addr`, `tx_frame`, and
+`frame_bits`. The RX descriptor is `rx_offset`, `rx_bits`, and `rx_order`.
+
+| Opcode | Used operands | Behavior |
+| --- | --- | --- |
+| `op_write` | Common register operands | Submit one frame and discard received payload. |
+| `op_read` | Common operands, RX descriptor, `result_id` | Normalize RX and publish one result. |
+| `op_verify` | Common operands, RX descriptor, `value`, `mask` | Normalize RX once and require a masked match. |
+| `op_delay` | `delay_ms` | Wait for the duration. Zero advances at dispatch. |
+| `op_wait_until` | Common operands, RX descriptor, `value`, `mask`, `poll_ms`, `timeout_ms` | Present a frame immediately and repeat it for an in-time masked match. |
+| `op_config_done` | None | Latch configuration completion. |
+| `op_loop_begin` | None | Begin the first monitoring pass immediately. |
+| `op_loop_end` | `loop_ms` | End the pass and schedule the next one. Terminates the instruction array for a periodic program. |
+| `op_end_program` | None | Latch finite success and stop. Terminates a finite program. |
+
+Unused operands are ignored. `reg_addr` is logical application metadata.
+The physical WRITE payload comes exclusively from `tx_frame`. The
+sequencer does not encode the address or `value` into any frame.
+VERIFY and WAIT_UNTIL use the VHDL `std_logic` masked comparison
+`(received and mask) = (value and mask)` on the normalized value. SPI frame
+completion alone establishes neither peripheral presence nor acceptance.
+
+Static assertions require a valid device index, a frame length from 1 to
+the configured capacity, binary active TX bits, zero upper TX padding,
+and binary register metadata for each register instruction. Reads and
+comparisons require a 1..32 bit field entirely within the active frame.
+Mixed byte/bit orders require a multiple of eight bits. Comparison
+values and masks must be binary, fit the logical width, and use a
+nonzero mask. Poll intervals, timeouts, and monitoring intervals must
+be positive. Operand assertions identify the instruction PC. A generator
+must emit binary logical `reg_addr` metadata for every register operation,
+including when physical TX frame construction uses separate operands.
+
+Supply exactly one CONFIG_DONE. A periodic program has one LOOP_BEGIN
+after CONFIG_DONE, followed by a nonempty body of WRITE, READ, VERIFY,
+or WAIT_UNTIL instructions, followed by LOOP_END. A finite program ends
+with END_PROGRAM. The terminal instruction is the last array entry.
+
+A future deterministic SPI generator will follow the schema and CLI
+conventions of the [pinned I2C generator](https://github.com/LogiMentor/lm_i2c/tree/62beaf881771fc4ec4c9ac3e859c87ff2e8e54d7).
+Its input will use `schema_version = 1` and require top-level `protocol = "spi"`,
+`name`, `devices`, and `configuration`. Optional fields are `startup_delay_ms`
+and `monitoring`, with periodic operations in `monitoring.operations`. The
+byte-order fields are `register_address_byte_order` and
+`register_data_byte_order`, without aliases.
+
+The generator will resolve device aliases to indices deterministically and
+use shared device-profile and frame-capacity constants. One immutable
+normalized instruction representation will feed both deterministic VHDL-93
+emission and `inspect`, including PC and SOURCE provenance. SOURCE stays in
+software. Output will use explicit `device` and `frame_bits`, chronological
+TX frames with VHDL-93-compatible literals for arbitrary bit lengths, and
+defined logical bit and byte ordering. Automatic WRITE verification will
+derive its physical read frame and RX descriptor independently of the write
+frame.
+
+### Chronological TX frames and numerical RX fields
+
+A sequencer TX frame holds the chronological wire sequence right-aligned.
+For a frame of `N` bits, bit `N-1` travels first, bit 0 travels last, and
+the upper padding is zero. `f_frame` packs a vector left-to-right
+regardless of its index direction and zero-extends it to 128 bits.
+It accepts 1 to 128 binary bits. Set `frame_bits` explicitly, including
+any leading zeros required on the wire.
+
+The master serializes numerical right-aligned data, starting at bit
+`N-1` for MSB-first or bit 0 for LSB-first. The sequencer precomputes the
+conversion at elaboration. The canonical eight-bit frame `0x96` maps to
+master payload `0x96` for MSB-first and `0x69` for LSB-first. Both
+produce `1 0 0 1 0 1 1 0` on MOSI. LSB-first conversion reverses exactly
+the active bits, including for non-byte-aligned frames.
+
+The master uses the same numerical conventions for RX. For wire bit
+`j` in a frame of `N` bits, the master's bit index is `N-1-j` for
+MSB-first and `j` for LSB-first. The sequencer interprets the field in
+chronological order beginning at `rx_offset` (zero denotes the first
+received bit) and taking `rx_bits` consecutive bits. The field can be
+anywhere inside the frame. The normalized result is right-aligned and
+zero-extended to 32 bits. The runtime logic selects among fixed RX bit
+connections computed at elaboration.
+
+For a field of width `W`, number its chronological bits from `i = 0`,
+where `b = floor(i/8)` and `k = i mod 8` for byte-aligned fields.
+
+| `rx_order` | Destination bit | Example for chronological bits `00010010 00110100` |
+| --- | --- | --- |
+| `rx_field_msb_first` | `W - 1 - i` | `0x00001234` |
+| `rx_field_lsb_first` | `i` | `0x00002C48` |
+| `rx_little_endian_bytes_msb_first` | `8*b + 7 - k` | `0x00003412` |
+| `rx_big_endian_bytes_lsb_first` | `W - 8 - 8*b + k` | `0x0000482C` |
+
+For example, a 24-bit response whose chronological bits form `DA 12 34`
+arrives as `0xDA1234` from an MSB-first master profile and `0x2C485B` from
+an LSB-first profile. With offset 8 and width 16, either yields the field
+shown in the table. The descriptor's logical bit and byte order is
+independent of the master's serialization order.
+
+### Timing, completion, and reset
+
+The sequencer precomputes all used durations as
+`ceil(g_clk_freq_hz * milliseconds / 1000)` with wide unsigned arithmetic.
+Saturating countdowns run on the system clock. A nonzero DELAY loads the
+countdown on its dispatch edge and advances the PC exactly the programmed
+number of clocks later. A zero DELAY advances on its dispatch edge.
+Dispatch of the following instruction takes one further clock. At reset
+release, the first active edge enables execution and the second dispatches
+instruction zero.
+
+WAIT_UNTIL starts its deadline when it first presents the command.
+Command READY stalls, physical transfer time, master inactive stalls, and
+polling intervals all count. The first attempt has no programmed poll
+delay. The retry interval starts at consumption of the previous
+unsuccessful response. The next command is presented on the due clock if
+it is strictly before the deadline. The deadline wins a tie with a retry.
+A matching response consumed one clock before the deadline succeeds,
+including when comparison dispatch occurs at the deadline. A successful
+master response consumed on or after the deadline yields polling timeout,
+even when its data matches. The sequencer drains any presented command
+through acceptance and response before reporting a terminal error.
+A master command error takes precedence over timeout.
+
+A stopped command/response interface can prevent terminal timeout because
+an outstanding command must finish. Shared reset cancels the command and
+restarts execution.
+
+The first monitoring pass starts at LOOP_BEGIN. Subsequent passes are
+scheduled start-to-start from the preceding pass's beginning. The first
+instruction dispatches one clock after each pass start. Master stalls,
+transfers, polling, and application backpressure consume part of each
+period. An overrun starts the next pass as soon as LOOP_END dispatches
+and establishes a fresh reference, with no overlapping or queued passes.
+
+Assert the shared synchronous `rst_n_i` low across a rising system-clock
+edge. Reset clears pending work, results, configuration completion,
+diagnostics, and timers. Execution resumes at instruction zero. The
+master clears its inactive countdown. Put an ordinary DELAY at index
+zero when the peripherals require startup or recovery time. Physical
+output levels before the first sampled reset edge depend on the target
+and board. A running clock and appropriate external startup protection
+are required. See [Master limitations and board integration](#master-limitations-and-board-integration).
+
+### Sequencer errors
+
+| Code | Cause and diagnostics |
+| --- | --- |
+| `err_none` | Initial state or successful execution. |
+| `err_master_command` | The master's response reported a command error. Expected and observed values are zero. |
+| `err_verify` | VERIFY completed with a masked mismatch. Diagnostics contain the full expected and normalized observed words. |
+| `err_poll_timeout` | WAIT_UNTIL reached its deadline without an in-time match. Diagnostics contain the full expected word and the last completed normalized read, including a late completed response. |
+
+On failure, the sequencer latches the failing PC and diagnostics, stops
+issuing commands, and holds terminal status until reset. SPI transfer
+success describes physical completion. A missing peripheral or ignored
+write can still produce a successful master response. Verification
+provides a device-specific check where readback is available.
+
+### Complete example program
+
+The [program package](examples/sequencer/example_program_pkg.vhd) and
+[example top](examples/sequencer/example_sequencer.vhd) use two fictional
+peripherals. The mode-0, MSB-first ADC accepts a 24-bit write containing
+a write bit, seven address bits, and sixteen data bits. Its 32-bit read
+has a read bit, seven address bits, eight dummy bits, and a 16-bit field
+at offset 16. The mode-3, LSB-first PLL uses a 13-bit frame with a
+three-bit command, three-bit address, one dummy bit, and six status
+bits at offset 7. The first status bit is the logical lock bit.
+
+| PC | Instruction |
+| --- | --- |
+| 0 | Wait 100 ms after reset. |
+| 1–4 | Write and verify ADC register 5 with `0x1234`, then register 6 with `0x3456`. |
+| 5 | Poll PLL register 3 for lock every 10 ms, with a 500 ms deadline. |
+| 6–7 | Latch CONFIG_DONE and start monitoring. |
+| 8–10 | Read ADC registers 3, 4, and 5 with result IDs 0, 1, and 2. |
+| 11 | Schedule the next pass at a 1000 ms start-to-start interval. |
+
+The example top directly instantiates the synthesizable sequencer and
+master with the same profile, clock-frequency, and frame-width constants.
+It exposes the physical SPI pins and the application result and status
+interface.
+
+### Sequencer verification and limitations
+
+Both `sim/run_ghdl.sh` and `sim/run_ghdl.ps1` run the independent master
+interface scoreboard, cycle-exact timer and polling cases, real-master
+bus tests with independently decoded frames and resolved MISO, a
+fixed-width released-slave integration, and static expected failures.
+They synthesize a minimum finite program, the full two-device example,
+a 256-instruction program, and a 128-bit frame with a 32-bit RX field
+using VHDL-93. The polling cases cover deadline ties, deadlines that fall
+inside the wait interval, intervals longer than the timeout, and response
+timing around the deadline with and without a sampled command stall. The
+command scoreboard also executes through PC 255 with 256 device profiles,
+exercises repeated and adjacent-bit RX routes, and resets with a high-PC
+result pending.
+
+The sequencer shares routing for identical RX layouts, so RX selection
+complexity depends on the number of distinct layouts. The instruction ROM
+is asynchronous. Inference of synchronous block RAM would require a
+different read architecture. The generic GHDL synthesis fixtures check
+synthesizability. Technology-mapped resource use and timing closure require
+device-specific implementation.
+
+The instruction contract is atomic at one physical frame per register
+operation. Protocols requiring multiple independent chip-select
+assertions per logical operation, pipelined reads, dependent transaction
+chains, or dynamic read-modify-write require a different application
+controller. Profiles, instructions, frame contents, and RX layouts are
+static. There is no runtime program loading or branching. Board-level
+timing and peripheral compatibility depend on the selected master
+profiles and each peripheral's interface requirements.
+
 ## Quick start
 
 1. Add `src/lm_spi_slave.vhd` directly to the VHDL project. The core requires
@@ -584,9 +892,10 @@ protocol assumptions, and target implementation responsibilities.
 
 ## Verification
 
-Both native runners verify the master as described in
-[Master verification](#master-verification). They also perform the following
-slave checks.
+Both native runners verify the master and sequencer as described in
+[Master verification](#master-verification) and
+[Sequencer verification and limitations](#sequencer-verification-and-limitations).
+They also perform the following slave checks.
 
 - VHDL-93 RTL analysis with warnings promoted to errors;
 - VHDL-93 GHDL synthesis;
