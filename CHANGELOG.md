@@ -7,6 +7,8 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-04
+
 ### Added
 
 - Deterministic schema-v1 SPI configuration compiler with a standard-library
@@ -15,7 +17,6 @@ unreleased changes under the heading below.
 - Fictional ADC and PLL JSON example, generated-package integration top,
   cross-platform CLI and atomic-publication tests, and generated-program
   pin-level simulation and synthesis checks.
-
 - Standalone VHDL-93 SPI master with a single outstanding ready/valid command,
   variable-length full-duplex frames, and static per-device modes, bit orders,
   select polarities, clock rates, and timing.
@@ -36,13 +37,18 @@ unreleased changes under the heading below.
   regression also executes through PC 255, addresses device 255, and
   verifies RX routing and reset with a high-PC result pending.
 
+### Fixed
+
+- Reject GHDL watchdog stops with timestamped diagnostics in the generated
+  SPI regression, including when GHDL exits successfully after the success
+  marker.
+
 ### Clarified
 
 - Master startup and reset guarantees, integer frequency limits, response
   timing, and board-level setup, hold, and shared MISO requirements.
 - Static sequencer elaboration constraints, RX routing and synthesis
-  limitations, and the binary register metadata required of a future
-  deterministic SPI generator.
+  limitations, and the register metadata used by the configuration generator.
 
 ## 0.1.0 - 2026-08-10
 
