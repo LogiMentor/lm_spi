@@ -38,13 +38,14 @@ UNEXPECTED_CLOCK = re.compile(
 )
 RISING_CLOCK = re.compile(r"\brising_edge\b(?:\s*\(\s*([a-z]\w*)\s*\))?", re.IGNORECASE)
 
+SIMULATION_WATCHDOG = r"simulation stopped (?:@\S+ )?by --stop-(?:time|delta)\b"
 SIMULATION_DIAGNOSTIC = re.compile(
     r"^(?:(?:(?:[A-Za-z]:)?[^:\r\n]+:\d+:\d+:(?:@[^:\r\n]+:)?)?"
     r"\((?:assert(?:ion)?|report) (?:error|failure)\):"
     r"|(?:[A-Za-z]:)?[^:\r\n]+:\d+:\d+:\s*(?:error|failure):"
     r"|(?:(?:(?:[A-Za-z]:)?[^:\r\n]*[/\\])?ghdl(?:-mcode|-llvm|-gcc)?(?:\.exe)?:\s*"
-    r"(?:error:|(?:info:\s*)?simulation stopped by --stop-(?:time|delta)\b))"
-    r"|simulation stopped by --stop-(?:time|delta)\b)",
+    rf"(?:error:|(?:info:\s*)?{SIMULATION_WATCHDOG}))"
+    rf"|{SIMULATION_WATCHDOG})",
     re.MULTILINE,
 )
 

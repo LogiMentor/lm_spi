@@ -122,6 +122,14 @@ class RunnerTests(unittest.TestCase):
 class SimulationTests(unittest.TestCase):
     marker = "JSON-generated SPI frame self-check passed"
     success_note = f"tb.vhd:3:15:@200ns:(report note): {marker}\n"
+    watchdog_diagnostics = (
+        "ghdl:info: simulation stopped @3096us by --stop-delta=5000",
+        "ghdl-mcode:info: simulation stopped @20ns by --stop-delta=5000",
+        "simulation stopped @20ns by --stop-delta=5000",
+        "ghdl:info: simulation stopped by --stop-time @40ms",
+        r"C:\Program Files\GHDL\bin\ghdl-mcode.exe:info: simulation stopped @20ns by --stop-delta=5000",
+        "D:/GHDL/bin/ghdl.exe:info: simulation stopped by --stop-time @40ms",
+    )
 
     def simulate_with_result(self, output, status=0):
         empty = subprocess.CompletedProcess(["ghdl"], 0, "")
@@ -143,6 +151,17 @@ class SimulationTests(unittest.TestCase):
         output = self.success_note + r"C:\test path\tb.vhd:7:1:@20ns:(assertion error): injected" + "\n"
         with self.assertRaisesRegex(RuntimeError, "reported a GHDL error, failure, or simulation watchdog"):
             self.simulate_with_result(output)
+
+    def test_rejects_watchdog_diagnostics_after_success_with_zero_exit(self):
+        for diagnostic in self.watchdog_diagnostics:
+            with self.subTest(diagnostic=diagnostic):
+                with self.assertRaisesRegex(RuntimeError, "reported a GHDL error, failure, or simulation watchdog"):
+                    self.simulate_with_result(f"{self.success_note}{diagnostic}\n", status=0)
+
+    def test_accepts_watchdog_text_in_report_notes(self):
+        for diagnostic in self.watchdog_diagnostics:
+            with self.subTest(diagnostic=diagnostic):
+                self.simulate_with_result(f"{self.success_note}tb.vhd:4:15:@201ns:(report note): {diagnostic}\n")
 
     def test_rejects_other_failure_diagnostics_and_simulation_watchdogs(self):
         for diagnostic in (
