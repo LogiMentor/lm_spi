@@ -117,6 +117,11 @@ def group(first, last, bits, **changes):
     }
 
 
+def singleton_write(*value_segments):
+    fixed = group(7, 7, 8, access={"write": {"tx": [constant("0b101", 3), *value_segments]}})
+    return config({**WRITE, "register": 7, "value": "0xA5"}, devices={"chip": profile(register_groups=[fixed])})
+
+
 class SchemaTests(Rejections):
     def rejects(self, value, path, detail=None, category="semantic error"):
         self.assert_rejection(normalize, value, category, path, detail)
@@ -492,6 +497,15 @@ class GroupTests(Rejections):
         self.assert_rejection(normalize, config(devices={"chip": {**dev, "register_data_bits": 4}}),
                               "structural error", "devices.chip.register_data_bits", "unexpected")
 
+    def test_singleton_write_requires_full_value(self):
+        instruction = normalize(singleton_write(VALUE)).instructions[0]
+        self.assertEqual((instruction.opcode, instruction.reg_addr), (Opcode.op_write, 7))
+        self.assertEqual((instruction.tx_frame, instruction.frame_bits), (0b10110100101, 11))
+        for value_segments in ((), (part("value", 0, 7),)):
+            self.assert_rejection(normalize, singleton_write(*value_segments), "semantic error",
+                                  "devices.chip.register_groups[0].access.write.tx",
+                                  "TX segments must cover every value bit exactly once")
+
     def test_invalid_and_unused_groups(self):
         for groups, suffix, category, detail in (
             ({}, "", "structural error", "array"),
@@ -646,7 +660,7 @@ class FrameOracleTests(unittest.TestCase):
                 for byte_lsb in ((False, True) if width in (16, 24, 32) else (False,)):
                     for value in (0, limit, walking_one, limit ^ walking_one, rng.randrange(limit + 1)):
                         self.check_program(rng, width, value, bit_lsb, byte_lsb, counts)
-        # 70 applicable width/order combinations * 5 values * 2 physical serializations.
+        # 350 base configurations (70 width/order combinations * 5 values), each run in both physical serializations.
         self.assertEqual(counts, [700, 2100, 1400, 2100])
 
     def check_program(self, rng, width, value, bit_lsb, byte_lsb, counts):
@@ -722,6 +736,8 @@ class FrameOracleTests(unittest.TestCase):
                         counts[2] += 1
                 self.assertEqual((instructions[1].value, instructions[1].mask), (value, mask))
                 self.assertEqual(program.frame_capacity, max(map(len, expected)))
+
+
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="spi config suite ")
@@ -825,6 +841,13 @@ class CliTests(unittest.TestCase):
         self.cli(*args, status=1, diagnostic="semantic error: monitoring.operations[2].id:")
         self.assertEqual(self.output.read_bytes(), b"keep this output")
         self.assertEqual(set(self.scratch.iterdir()), {self.source, self.output})
+
+    def test_singleton_write_without_value_publishes_nothing(self):
+        self.source.write_text(json.dumps(singleton_write()), encoding="utf-8")
+        self.cli("generate", self.source, "--output", self.output, status=1,
+                 diagnostic="semantic error: devices.chip.register_groups[0].access.write.tx: "
+                            "TX segments must cover every value bit exactly once")
+        self.assertEqual(set(self.scratch.iterdir()), {self.source})
 
     def test_failed_publication_cleans_temp_and_preserves_output(self):
         self.output.write_bytes(b"original")
