@@ -756,9 +756,11 @@ VHDL with LF line endings and a final newline.
 | `startup_delay_ms` | No | Integer 0–65,535. Omitted or zero means no initial delay instruction. |
 | `monitoring` | No | Object containing `interval_ms` and `operations`. Its presence selects periodic mode. |
 
-The input must be UTF-8 without a BOM and at most 1 MiB. Duplicate keys,
-unknown fields, nonstandard numeric tokens, and excessively deep JSON
-are errors. JSON integer fields reject booleans, strings, and floats.
+The input must resolve to a readable regular file encoded as UTF-8
+without a BOM and at most 1 MiB. Symbolic links to regular files are
+accepted. Duplicate keys, unknown fields, nonstandard numeric tokens,
+and excessively deep JSON are errors. JSON integer fields reject
+booleans, strings, and floats.
 Logical addresses, data, masks, and group endpoints accept nonnegative
 JSON integers or `0x`-prefixed hexadecimal strings. TX constants additionally
 accept `0b`-prefixed binary strings. Both prefixes are case-insensitive.
@@ -974,6 +976,9 @@ and [the integration top](sim/generated_config_top.vhd) in that order.
 The top connects command/response ports directly, uses the same
 generated physical constants for both cores, and exposes the SPI,
 result, configuration, and error interfaces.
+The example imports `board_config_pkg`. If you change the JSON `name`,
+change the top's `use work.board_config_pkg.all;` to import the
+corresponding `<name>_pkg`.
 
 ```text
 ghdl -a --std=93 src/lm_spi_master_pkg.vhd src/lm_spi_seq_pkg.vhd src/lm_spi_master.vhd src/lm_spi_sequencer.vhd board_config_pkg.vhd sim/generated_config_top.vhd
@@ -1023,8 +1028,12 @@ its read/write permission bits and clears execute and special bits.
 Replacement creates a new file, so ownership, extended attributes and
 Windows ACLs follow filesystem behavior.
 
-Staging files are cleaned up after publication or failure. Cleanup
-errors are reported separately and the primary result is preserved.
+Use a trusted destination directory. Atomic publication makes the
+complete file visible at once. The generator provides no crash
+durability guarantee and uses no `fsync` protocol. It normally cleans up
+staging files after publication or failure, but abrupt termination such
+as `SIGKILL` can leave a staging file behind. Cleanup errors are
+reported separately and the primary result is preserved.
 Exit status is 0 for success, 1 for input, validation, or output
 failure, and 2 for CLI usage errors. Errors go to stderr with categories
 and contextual paths such as `devices.adc.access.read.rx.offset_bits`.
@@ -1044,18 +1053,25 @@ python -B sim/run_config_regression.py
 
 The regression runs strict schema, independent chronological bit-oracle,
 golden byte, subprocess CLI, permission, and atomic publication tests.
+The oracle runs 350 base configurations under both physical master
+serialization settings, for 700 program instances.
 It generates VHDL in a temporary directory, checks canonical board
 equivalence, and simulates physical transactions with the existing
 sequencer and master. It uses a separate 100 kHz board JSON with matching
 simulation clock and scaled device and application timing. It checks
 verify and timeout failures, periodic backpressure, split fields, all
-four logical RX orders, 1-, 13-, and 128-bit frames, device 255, and
-finite completion at END_PROGRAM at PC 255. Four generated programs
-also receive VHDL-93 synthesis checks for the system clock and absence
-of runtime timing multiplication and division. GHDL 6 can express
-packed RX word selection as indexing by a constant stride of 32. The
-netlist check recognizes that data selection separately. FPGA resource
-mapping and hardware timing verification are target-specific.
+four logical RX orders, SPI modes 0 through 3, 1-, 13-, and 128-bit
+frames, device 255, and finite completion at END_PROGRAM at PC 255.
+The runner limits each direct subprocess to 120 seconds and requires
+each simulation to exit successfully with exactly one success marker
+and no GHDL error, failure, or simulation watchdog diagnostic.
+Six generated programs also receive VHDL-93 synthesis checks. The
+checker requires `rising_edge(clk_i)` and flags unexpected clock
+expressions, falling-edge and event-based constructs, and multiplication
+or division outside the recognized packed RX word selection. GHDL 6
+can express that selection as indexing by a constant stride of 32.
+The checks cover the text forms expected in the generated netlists.
+FPGA resource mapping and hardware timing verification are target-specific.
 
 ## Quick start
 
