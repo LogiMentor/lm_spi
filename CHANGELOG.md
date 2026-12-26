@@ -7,6 +7,56 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-26
+
+The slave can accept a first TX word at any time, if the controller meets the new
+select timing. Ports and generics are unchanged.
+
+### Behavior change
+
+- **A TX word accepted after the slave observes selection is never the first word
+  of that transaction, even if SCK starts much later.** The first word is then all
+  zeros, with one underflow event if the transaction reaches the consumption edge
+  of that word. The accepted word stays queued and is sent next. For example,
+  an application that loads its data when slave select asserts, and relied on a
+  long wait before SCK, sent that data first with 0.2.1. That data now normally
+  goes out one word later. Load the word before selection to send it first.
+- Slave select must be inactive for at least two `clk_i` periods for a queued word
+  to be sent first in the next transaction. After a shorter release, which 0.2.1
+  accepted, the word can be sent one word or one transaction later.
+- An integration that preloads its words but uses a select-to-SCK interval shorter
+  than the new minimum must now also keep slave select inactive for at least five
+  `clk_i` periods. With CPHA 0 and a slow MISO path the limit is longer. See
+  "First-word timing" in the README.
+
+### Known limitations
+
+- The protection needs at least four `clk_i` periods between slave select and the
+  first SCK edge. With CPHA 0 it also needs three periods plus the complete delay
+  to the controller sample. With a shorter interval, a word accepted near
+  selection can still be sent mixed, lost, or duplicated.
+
+### Added
+
+- A slave first-word regression with skew injected in a temporary copy of the RTL,
+  and tests that check that it detects defects. Both run in continuous
+  integration.
+- A master and slave integration test with select timing computed from the slave
+  clock.
+
+### Changed
+
+- The slave observes slave select and the first-word decision in `clk_i`, and
+  holds a late word until it can be sent safely. The consumption and underflow
+  edges are unchanged.
+
+### Clarified
+
+- The unsynchronized paths into the SPI domain, the constraint that each one
+  needs, and the conditions for a CDC waiver.
+- The `cs_setup_ns` and `cs_inactive_ns` values for a master connected to
+  `lm_spi_slave`.
+
 ## 0.2.1 - 2026-12-26
 
 Maintenance release. The RTL, its interfaces, and its generics are unchanged.

@@ -90,12 +90,19 @@ end;
   -- TX uses a one-entry source-domain mailbox. The request toggle crosses
   -- into the SPI domain and the acknowledgement toggle crosses back only
   -- after the complete multi-bit word has been captured.
-  signal s_tx_req_toggle : std_logic;
-  signal s_tx_req_d      : std_logic;
-  signal s_tx_req_d2     : std_logic;
-  signal s_tx_ack_toggle : std_logic;
-  signal s_tx_ack_d      : std_logic;
-  signal s_tx_ack_d2     : std_logic;
+  signal s_tx_load_toggle : std_logic; -- a word was accepted into the mailbox
+  signal s_tx_req_toggle  : std_logic; -- the accepted word is visible to the SPI domain
+  signal s_tx_req_d       : std_logic;
+  signal s_tx_req_d2      : std_logic;
+  signal s_tx_ack_toggle  : std_logic;
+  signal s_tx_ack_d       : std_logic;
+  signal s_tx_ack_d2      : std_logic;
+
+  -- Slave select and the pending first-word decision, observed in clk_i.
+  signal s_ssel_d      : std_logic;
+  signal s_ssel_d2     : std_logic;
+  signal s_tx_first_d  : std_logic;
+  signal s_tx_first_d2 : std_logic;
 
   signal s_tx_underflow_toggle : std_logic;
   signal s_tx_underflow_d      : std_logic;
@@ -125,6 +132,10 @@ end;
   attribute ASYNC_REG of s_tx_ack_d2 : signal is "TRUE";
   attribute ASYNC_REG of s_tx_underflow_d : signal is "TRUE";
   attribute ASYNC_REG of s_tx_underflow_d2 : signal is "TRUE";
+  attribute ASYNC_REG of s_ssel_d : signal is "TRUE";
+  attribute ASYNC_REG of s_ssel_d2 : signal is "TRUE";
+  attribute ASYNC_REG of s_tx_first_d : signal is "TRUE";
+  attribute ASYNC_REG of s_tx_first_d2 : signal is "TRUE";
 
   procedure p_tx_state_edge(
     signal tx_cnt        : inout unsigned;
@@ -369,26 +380,60 @@ begin
   --=============================================================================================
   -- The source mailbox is written only while empty. Its data remains stable
   -- until the SPI domain acknowledges that it has captured the whole word.
+  --
+  -- The SPI domain has no clock edge on which to synchronize the request for
+  -- the first word. The request therefore stops changing before the first SCK
+  -- edge: a word accepted after selection is observed stays in the mailbox
+  -- until the first-word decision, or deselection, is observed. This needs the
+  -- minimum select-to-SCK interval defined in README.md.
   proc_tx_interface : process(clk_i)
+    variable v_load_toggle : std_logic;
   begin
     if rising_edge(clk_i) then
       if rst_n_i = '0' then
-        s_di_reg        <= (others => '0');
-        s_tx_req_toggle <= '0';
+        s_di_reg         <= (others => '0');
+        s_tx_load_toggle <= '0';
+        s_tx_req_toggle  <= '0';
       else
-        if tx_valid_i = '1' and s_tx_req_toggle = s_tx_ack_d2 then
+        v_load_toggle := s_tx_load_toggle;
+        if tx_valid_i = '1' and s_tx_load_toggle = s_tx_ack_d2 then
           if g_msb_first then
             s_di_reg <= f_swap_bits(tx_data_i);
           else
             s_di_reg <= tx_data_i;
           end if;
-          s_tx_req_toggle <= not s_tx_req_toggle;
+          v_load_toggle := not s_tx_load_toggle;
+        end if;
+        s_tx_load_toggle <= v_load_toggle;
+
+        if s_ssel_d2 /= g_ssel_active_level or s_tx_first_d2 = '0' then
+          s_tx_req_toggle <= v_load_toggle;
         end if;
       end if;
     end if;
   end process proc_tx_interface;
 
-  tx_ready_o <= '1' when s_tx_req_toggle = s_tx_ack_d2 else '0';
+  tx_ready_o <= '1' when s_tx_load_toggle = s_tx_ack_d2 else '0';
+
+  -- Synchronize the transaction state that holds the first-word request.
+  -- Deselection sets s_tx_first_word. Both paths have therefore stopped
+  -- releasing requests two clk_i edges after the one that samples selection.
+  proc_resync_tx_hold : process(clk_i)
+  begin
+    if rising_edge(clk_i) then
+      if rst_n_i = '0' then
+        s_ssel_d      <= not g_ssel_active_level;
+        s_ssel_d2     <= not g_ssel_active_level;
+        s_tx_first_d  <= '1';
+        s_tx_first_d2 <= '1';
+      else
+        s_ssel_d      <= spi_ssel_i;
+        s_ssel_d2     <= s_ssel_d;
+        s_tx_first_d  <= s_tx_first_word;
+        s_tx_first_d2 <= s_tx_first_d;
+      end if;
+    end if;
+  end process proc_resync_tx_hold;
 
   -- Synchronize the acknowledgement and underflow event into clk_i.
   proc_resync_tx_status : process(clk_i)

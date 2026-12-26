@@ -40,6 +40,8 @@ After staging a proposed change, run:
 ./tools/check_repo_hygiene.ps1 -Mode History -RevisionRange main..HEAD
 ./sim/run_ghdl.ps1
 ./sim/test_run_ghdl.ps1
+python sim/run_first_word_regression.py
+python sim/test_run_first_word_regression.py
 git diff --check
 git diff --cached --check
 ```
@@ -53,6 +55,8 @@ bash tools/check_repo_hygiene.sh --tracked-paths
 bash tools/check_repo_hygiene.sh --history --revision-range main..HEAD
 bash sim/run_ghdl.sh
 bash sim/test_run_ghdl.sh
+python3 sim/run_first_word_regression.py
+python3 sim/test_run_first_word_regression.py
 git diff --check
 git diff --cached --check
 ```
@@ -105,6 +109,7 @@ Pull requests should:
 Before proposing a release candidate, confirm:
 
 - the complete Bash and PowerShell GHDL regressions and synthesis checks pass;
+- the slave first-word regression and its defect detection tests pass;
 - Bash and PowerShell Full, Staged, Tracked, and History hygiene checks pass;
 - the working tree and index contain only the intended changes;
 - the Unreleased changelog describes the candidate accurately;

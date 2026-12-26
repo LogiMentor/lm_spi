@@ -21,11 +21,12 @@ holds data stable for multiple clock edges.
 - `clk_i` must be faster than `spi_sck_i`. Consecutive completed-word and
   underflow event toggles must be separated sufficiently for their destination
   synchronizers to observe every change without aliasing.
-- The first TX word must complete its `tx_valid_i`/`tx_ready_o` handshake early
-  enough for the internal mailbox word and request state to be stable with
-  sufficient setup margin before `spi_ssel_i` is asserted and before the first
-  relevant SCK edge. The producer does not need to hold `tx_data_i` after the
-  handshake.
+- `clk_i` must run without interruption, during transactions and between them.
+- The interval from `spi_ssel_i` assertion to the first SCK edge must meet the
+  [first-word timing](../README.md#first-word-timing): at least four `clk_i`
+  periods and, with CPHA 0, at least three periods plus the complete delay from
+  the request and data registers to the controller sample. The shorter-interval
+  rules in the same section restrict when words may be accepted.
 - Later TX words must be accepted early enough for the synchronized request to
   reach the SPI change-edge domain before the intended word boundary.
 - Assert and release `rst_n_i` only while slave select is inactive. Hold
@@ -56,7 +57,9 @@ can still cross after synchronization latency.
 ### TX request crossing
 
 A rising-`clk_i` ready/valid handshake captures `tx_data_i` into a one-entry
-source-domain mailbox and toggles a request bit. The request toggle is
+source-domain mailbox. A request toggle makes the word visible to the SPI
+domain, at once or after the hold described in
+[First TX word exception](#first-tx-word-exception). The request toggle is
 synchronized into the SPI change-edge domain selected by the configured
 CPOL/CPHA mode. Mailbox data remains stable while the request is outstanding.
 
@@ -65,16 +68,16 @@ before acknowledging the request. The source mailbox cannot accept replacement
 data until the acknowledgement has returned to `clk_i`. Within a continuous
 transfer, a request for a later word that arrives too late for one boundary
 therefore remains coherent and pending for the next word; it is not mixed into
-a word already in progress. The first word after selection does not have this
-protection. See [First TX word exception](#first-tx-word-exception).
+a word already in progress. The first word after selection is protected in a
+different way.
 
 ### TX acknowledgement crossing
 
 The acknowledgement is a single-bit toggle synchronized from the SPI
 change-edge domain back into `clk_i`. `tx_ready_o` reasserts only after the
-returned acknowledgement matches the source request toggle. It reports source
-mailbox capacity, not serializer idleness or guaranteed timing to an imminent
-SPI word boundary.
+returned acknowledgement matches the toggle of the last accepted word. It
+reports source mailbox capacity, not serializer idleness or guaranteed timing to
+an imminent SPI word boundary.
 
 ### Underflow event crossing
 
@@ -88,30 +91,60 @@ successive underflow events.
 
 The first TX word after selection is intentionally different from later
 mailbox transfers. Before selection there is no active SPI edge on which the
-ordinary request synchronizer can advance. The first word therefore uses a
-preselected/setup relationship to the accepted source mailbox rather than
-being treated as an ordinary synchronized request event.
+ordinary request synchronizer can advance. The SPI domain therefore reads the
+request toggle directly for this word.
 
-The integration must complete the first-word handshake before asserting
-`spi_ssel_i` and provide sufficient setup margin from the stable mailbox data
-and request state to selection and the first applicable SCK change/sample
-edges. Do not analyze the first word as though it had traversed the normal
-two-stage request synchronizer before use.
+The slave makes that read safe by keeping the request stable. Two synchronizers
+bring `spi_ssel_i` and the first-word state `s_tx_first_word` into `clk_i`. From
+the observed selection until the observed first-word decision, a newly accepted
+word stays in the mailbox and `s_tx_req_toggle` does not change. The two
+synchronizers may settle in any order. Deselection sets `s_tx_first_word`, so
+both have stopped releasing requests at most two `clk_i` periods after the
+select change reaches their inputs.
 
-The request toggle reaches the mailbox data capture, the acknowledgement, and
-the underflow state directly for this word, without a synchronizer and through
-separate registers. A handshake that completes near the first SCK edges can
-make these registers decide differently. The word can then be mixed, lost, or
-duplicated, with or without an underflow event, in all four SPI modes. No
-timing constraint removes this risk when the preload requirement is violated.
-With an asynchronous controller, the system must guarantee the interval
-between the handshake and selection.
+The protection depends on the select-to-SCK interval and on the constraints
+below. If either is missing, the request can change while separate SCK
+registers read it. The word can then be mixed, lost, or duplicated, with or
+without an underflow event, in all four SPI modes.
+
+### Unsynchronized paths into the SPI domain
+
+These are the only paths from `clk_i` registers that reach SCK registers or
+MISO without passing through a synchronizer. They are allowed only under the
+stated conditions. `Tclk` is the `clk_i` period.
+
+| Source | Destination | Why it is allowed | Required constraint |
+| --- | --- | --- | --- |
+| `s_tx_req_toggle` | `s_tx_ack_toggle`, `s_tx_underflow_toggle`, and every `s_tx_data_reg` bit | Used for the first word only. The hold keeps the request stable from before the first SCK edge until its decision has been observed. | Maximum delay of one `Tclk`, including destination setup |
+| `s_di_reg` | Every `s_tx_data_reg` bit | Bundled data. It changes only while the mailbox is empty and is stable until the acknowledgement returns. | Maximum delay of one `Tclk`, including destination setup |
+| `s_tx_req_toggle` and the first transmitted bit of `s_di_reg` | `spi_miso_o`, CPHA 0 only | Combinational first bit, stable for the same reason. For later words MISO uses the synchronized request. | Maximum delay to the pad not greater than the value used in the first-bit delay of the [first-word timing](../README.md#first-word-timing). For later words, the complete `s_di_reg` delay to the controller sample must also be less than 1.5 SCK periods |
+
+With `g_data_width = 32`, the request reaches 35 SCK registers: 32 data
+registers, the acknowledgement, the underflow toggle, and the first stage of its
+ordinary synchronizer, `s_tx_req_d`. This was checked on the `synth_ecp5`
+netlist from GHDL 6.0.0 and Yosys 0.72 in all four modes.
+
+The hold also needs these limits on synchronizer inputs:
+
+| Source | Destination | Required constraint |
+| --- | --- | --- |
+| `spi_ssel_i` pin | `s_ssel_d` | Maximum delay of one `Tclk`, including the input buffer and destination setup |
+| `spi_ssel_i` pin, through the asynchronous set of `s_tx_first_word` | `s_tx_first_d` | Maximum total delay of one `Tclk`, including destination setup |
+
+Limit the skew of the SCK clock network between the registers in the first table
+and `s_tx_first_word` to less than one `Tclk`. The request can change again only
+after the decision has passed through a `clk_i` synchronizer.
+
+> **A CDC waiver for a path in the first table is valid only together with its
+> timing constraint and the select-to-SCK interval.** A false path or a
+> clock-group exception that removes the delay check also removes the
+> justification for the waiver.
 
 ## Synchronizer attributes by vendor
 
 The RTL marks both stages of each toggle synchronizer with `ASYNC_REG`:
-`s_rx_toggle_d`/`_d2`, `s_tx_req_d`/`_d2`, `s_tx_ack_d`/`_d2`, and
-`s_tx_underflow_d`/`_d2`. This is an AMD attribute. Other flows need their own
+`s_rx_toggle_d`/`_d2`, `s_tx_req_d`/`_d2`, `s_tx_ack_d`/`_d2`,
+`s_tx_underflow_d`/`_d2`, `s_ssel_d`/`_d2`, and `s_tx_first_d`/`_d2`. This is an AMD attribute. Other flows need their own
 settings on the same registers.
 
 | Flow | Guidance |
@@ -123,7 +156,7 @@ settings on the same registers.
 | GHDL with Yosys | Do not rely on `ASYNC_REG`. GHDL 4.1.0 omits it from its Verilog output. GHDL 6.0.0 writes it on wires, but after `synth_ecp5` in Yosys 0.72 no flip-flop cell carried it. Add tool-specific constraints and inspect the final netlist. |
 
 These settings preserve or place registers. They do not synchronize the first
-TX word and do not replace the constraints below. The repository checks only
+TX word request in the SPI domain and do not replace the constraints below. The repository checks only
 the GHDL and Yosys observations above. Verify the other flows with the
 documentation of the tool version in use.
 
@@ -142,6 +175,9 @@ following:
   [equivalent for the target tool](#synchronizer-attributes-by-vendor);
 - inspect synthesis, implementation, and structural CDC reports to confirm
   that synchronizers were recognized and placed appropriately;
+- apply every constraint listed in
+  [Unsynchronized paths into the SPI domain](#unsynchronized-paths-into-the-spi-domain)
+  and check the select-to-SCK interval against the controller;
 - protect TX and RX bundled-data coherence with target-specific maximum-delay,
   bus-skew, placement, or equivalent constraints where the implementation
   methodology requires them;
@@ -149,14 +185,15 @@ following:
   board requirements for every supported mode;
 - account for slave-select assertion/deassertion timing and MISO output-enable
   or tri-state timing, including shared-bus contention margins;
-- analyze recovery/removal and related asynchronous-control timing for reset
+- analyze recovery/removal, minimum pulse width, and related
+  asynchronous-control timing for reset
   and deselection in the SCK-domain state;
 - review all unconstrained paths, unmatched constraints, exceptions, and CDC
   waivers rather than relying on broad false-path coverage.
 
 Declaring the clocks asynchronous often changes how ordinary setup/hold paths
 are analyzed, but it does not remove the need to protect the physical coherence
-of bundled data or the first-word setup relationship. Likewise, protocol-held
+of bundled data or the first-word delay limits. Likewise, protocol-held
 data must not be justified with a naive synchronous multicycle exception.
 
 Run the target flow's structural CDC analysis in addition to static timing
