@@ -35,20 +35,23 @@ selected.
 
 ## Known limitation: late first TX word
 
-> **The slave does not guarantee the first TX word of a transaction unless the
-> word is preloaded before slave select asserts.** This affects all four SPI
-> modes. If the preload requirement is violated, the word can be sent mixed,
-> lost, or duplicated, even without a `tx_underflow_o` pulse.
+> **The slave protects a TX word accepted at any time only if the controller
+> leaves enough time between slave select and the first SCK edge.** The
+> interval must be at least four `clk_i` periods. With CPHA 0 it must also
+> cover three `clk_i` periods plus the complete MISO delay. This applies to all
+> four SPI modes.
 >
-> An application attached to an asynchronous controller cannot enforce this
-> requirement by itself, because it does not know when select will assert.
-> The system must guarantee it, for example with a word that is always queued
-> in time or with a minimum idle interval agreed with the controller.
+> With a shorter interval, a word accepted near selection can still be sent
+> mixed, lost, or duplicated, even without a `tx_underflow_o` pulse. The slave
+> cannot detect or prevent this, because the first SCK edges arrive before it
+> can observe selection.
 
-See [TX valid and ready contract](#tx-valid-and-ready-contract) for the
-requirement and [`constraints/README.md`](constraints/README.md) for the
-crossing structure. Later words in a continuous transfer use the synchronized
-request path and are not affected.
+A word accepted after the slave observes selection is never the first word of
+that transaction, even if SCK starts much later. See
+[First-word timing](#first-word-timing) for the complete contract and
+[`constraints/README.md`](constraints/README.md) for the required timing
+constraints. Later words in a continuous transfer use the synchronized request
+path and do not depend on this interval.
 
 ## Contents
 
@@ -62,6 +65,7 @@ request path and are not affected.
 - [Public interface](#public-interface)
 - [SPI protocol behavior](#spi-protocol-behavior)
 - [TX valid and ready contract](#tx-valid-and-ready-contract)
+  - [First-word timing](#first-word-timing)
 - [RX delivery contract](#rx-delivery-contract)
 - [Underflow behavior](#underflow-behavior)
 - [Reset behavior](#reset-behavior)
@@ -98,6 +102,10 @@ request path and are not affected.
 | `sim/tb_lm_spi_generated_timeout.vhd` | Generated WAIT_UNTIL timeout boundary check |
 | `sim/run_ghdl.sh` | Native Bash analysis, synthesis, and regression runner |
 | `sim/run_ghdl.ps1` | Native PowerShell analysis, synthesis, and regression runner |
+| `sim/run_first_word_regression.py` | Slave first-word regression with injected crossing skew |
+| `sim/tb_lm_spi_slave_first_word.vhd`, `sim/tb_lm_spi_slave_tx_stress.vhd` | Acceptance-time sweep and random TX traffic for that regression |
+| `sim/tb_lm_spi_master_slave_late.vhd` | Master profile that lets the slave accept a word at any time |
+| `sim/test_run_first_word_regression.py` | Defect detection tests for the first-word regression |
 | `sim/test_run_ghdl.sh`, `sim/test_run_ghdl.ps1` | Watchdog detection tests for the native runners |
 | `constraints/README.md` | CDC structure and target-constraint guidance |
 | `tools/` | Repository hygiene and Git-hook setup tools |
@@ -429,9 +437,10 @@ one-cycle half-period establishes a nominal divider setting. At 100 MHz it
 provides only 10 ns before the applicable propagation, device, and setup
 delays are deducted, so hardware feasibility depends on timing closure.
 
-When attaching `lm_spi_slave`, match its fixed word width and mode, preload
-its TX mailbox before select, and satisfy its application-clock, CDC, and
-reset contract below. The master can change CPOL between transactions with
+When attaching `lm_spi_slave`, match its fixed word width and mode, set the
+select timing as described in
+[Select timing for lm_spi_slave](#select-timing-for-lm_spi_slave), and satisfy
+its application-clock, CDC, and reset contract below. The master can change CPOL between transactions with
 all selects inactive. Peripherals that require SCK at their own idle
 polarity throughout reset assertion and release cannot share one physical
 SCK with differing CPOL values under a simple common reset. Use same-CPOL
@@ -443,6 +452,49 @@ RTL simulation checks logical behavior and cycle timing. Generic GHDL
 synthesis checks elaboration and the synthesized structure. Vendor
 synthesis, technology mapping, static timing analysis, and hardware
 validation have not been performed.
+
+#### Select timing for lm_spi_slave
+
+The master defaults, `cs_setup_ns => 0` and `cs_inactive_ns => 0`, give one
+master clock from select to the first SCK edge. That is usually shorter than
+the slave needs to accept a word at any time. Compute both values from the
+`clk_i` period of the **slave**, `Tslave`, not from the master clock.
+
+```text
+CPHA 1: cs_setup_ns >= tSSEL + 4 * Tslave
+CPHA 0: cs_setup_ns >= tSSEL + max(4 * Tslave, 3 * Tslave + tMISO)
+cs_inactive_ns      >= 2 * Tslave + tSSEL_skew
+```
+
+- `tSSEL` is the longest delay from the master select register to the slave pin.
+- `tMISO` is the complete delay from the slave request and data registers to
+  the master input register: slave logic and pad, board, and master input
+  setup. The master samples on the clock edge that launches SCK, so the SCK
+  output delay gives no extra time.
+- `tSSEL_skew` is the difference between the select assertion and release
+  delays.
+
+Use the longest `Tslave`, including clock tolerance, and round every value up.
+The slave rules are defined in [First-word timing](#first-word-timing). The
+master repeats the largest `cs_inactive_ns` for all devices.
+
+If `cs_setup_ns` cannot be that long, accept every word before selection and use
+the rules for a [shorter interval](#first-word-timing). `cs_inactive_ns` must
+then be at least `5 * Tslave + tSSEL_skew` or, with CPHA 0,
+`4 * Tslave + tMISO + tSSEL_skew` if that is longer.
+
+With a 40 MHz slave clock, `tSSEL` of 4 ns, and `tMISO` of 30 ns, the CPHA 0
+setup is 4 + max(100, 75 + 30) = 109 ns.
+
+```vhdl
+constant C_DEVICES : t_spi_device_array(0 to 0) := (
+  0 => f_device_config(spi_freq_hz => 2_000_000, cs_setup_ns => 109, cs_inactive_ns => 50)
+);
+```
+
+`sim/tb_lm_spi_master_slave_late.vhd` simulates this profile in all four modes.
+The older integration tests keep the default select timing, 2.5 slave clock
+periods, and preload every word.
 
 ## Autonomous SPI sequencer
 
@@ -1108,8 +1160,10 @@ FPGA resource mapping and hardware timing verification are target-specific.
 3. Connect the SPI pins and provide `clk_i` faster than `spi_sck_i`. Apply the
    CDC and I/O constraints described in
    [`constraints/README.md`](constraints/README.md).
-4. Handshake the first TX word into the `clk_i`-domain mailbox before asserting
-   slave select. Capture every `rx_data_o` word when `rx_valid_o` pulses.
+4. Configure the controller for the select timing in
+   [First-word timing](#first-word-timing). Handshake the first TX word into the
+   `clk_i`-domain mailbox before slave select asserts. A word accepted later can
+   miss the first position. Capture every `rx_data_o` word when `rx_valid_o` pulses.
 
 Run the complete regression from Bash on Linux or WSL:
 
@@ -1206,12 +1260,10 @@ capture of the current mailbox word, `tx_ready_o` reasserts after return-path
 CDC latency, so the next word can be queued while the current SPI word is still
 running.
 
-The first TX word must be accepted before `spi_ssel_i` is asserted, early
-enough to be stable at selection and at the first SCK edge. If this preload
-requirement is violated, the transmitted word and the related handshake and
-underflow status are not guaranteed. The word can be mixed, lost, or
-duplicated, even without underflow. See the
-[known limitation](#known-limitation-late-first-tx-word).
+A word accepted before `spi_ssel_i` asserts is sent as the first word of the
+transaction. A word accepted after the slave observes selection waits for a
+following word. Both rules depend on the select timing in
+[First-word timing](#first-word-timing).
 
 For a gap-free continuous transfer, each later word must be accepted early
 enough for its request toggle to traverse the synchronized SPI change-edge path
@@ -1222,8 +1274,82 @@ promise that a newly accepted word can meet an imminent boundary.
 The mailbox data remains stable until the SPI domain captures the complete
 word. A late refill for a later word of a continuous transfer therefore cannot
 tear or mix word data. If it misses the boundary, the slave sends the underflow
-word and preserves the accepted refill for the following word. This guarantee
-does not cover a first word that violates the preload requirement.
+word and preserves the accepted refill for the following word.
+
+### First-word timing
+
+The application may complete a TX handshake at any time if the integration
+meets all these conditions, measured at the slave pins:
+
+1. `clk_i` runs without interruption, during transactions and between them.
+2. The interval from slave-select assertion to the first SCK edge is at least
+   **four `clk_i` periods**.
+3. With CPHA 0, the same interval is also at least **three `clk_i` periods plus
+   the complete first-bit delay**. This is the delay from the request and data
+   registers through the MISO logic and pad, the board, and the setup time of
+   the controller. If the controller samples before the slave receives the
+   first SCK edge, add that difference.
+4. The timing constraints in [`constraints/README.md`](constraints/README.md)
+   are applied.
+
+Every accepted word is then sent whole, exactly once, and in order. Its position
+depends on when it is accepted:
+
+| Handshake, for a mailbox that is empty at selection | Position |
+| --- | --- |
+| Before slave select asserts | First word of the transaction, if slave select was inactive for at least two `clk_i` periods |
+| Up to two `clk_i` periods plus the select input delay after assertion | First word, or held as below |
+| Later, before the first-word decision | Held. Never the first word, even if SCK starts much later |
+| After the first-word decision | A following word, as in any continuous transfer |
+
+When a word is held, the first word of the transaction is all zeros. It gives
+exactly one underflow event if the transaction reaches the
+[consumption edge](#spi-protocol-behavior) of that word, which is the first-word
+decision. The held word goes out at the first later word boundary that its
+synchronized request can reach. If the transaction ends earlier, it stays queued
+for the next one. For example, an application that loads its data when it sees
+slave select assert normally sends that data one word later. It must not rely on
+that position, because a fast response can fall in the second row of the table.
+
+If slave select is inactive for less than two `clk_i` periods, the slave may not
+observe the release. A queued word can then miss the first word of the next
+transaction, and be sent one word or one transaction later. This repeats, with
+no upper limit, while the inactive times stay that short and every transaction
+ends before the slave observes its first-word decision. The word is not lost or
+duplicated. In every case the inactive pulse must meet the minimum width and
+recovery time of the asynchronous register controls in the target device.
+
+**Where the numbers come from.** The slave observes selection through two
+synchronizer stages. A word accepted meanwhile can still be published to the SPI
+domain up to two `clk_i` periods after the select change reaches the first
+stage. The third period covers the select input delay and an uncertain first
+sample. The published request and data must then reach their destination. Inside
+the slave they have the fourth period. With CPHA 0 the first bit has no SCK
+register: the controller samples it on the first SCK edge, so the complete
+delay to the controller replaces the fourth period.
+
+**Example where condition 3 is stricter.** With `clk_i` at 40 MHz, the period is
+25 ns and condition 2 gives 100 ns. If the slave needs 12 ns from its registers
+to the MISO pad, the board 3 ns, and the controller 15 ns of setup, the
+first-bit delay is 30 ns. Condition 3 gives 3 × 25 + 30 = 105 ns. The interval
+must be at least 105 ns.
+
+**Shorter select-to-SCK interval.** If condition 2 or 3 is not met, only a word
+that meets all of these rules is guaranteed to be sent whole as the first word:
+
+- it is accepted early enough before selection for the request and data to be
+  stable at their destinations, at least one `clk_i` period, or the complete
+  first-bit delay with CPHA 0 if that is longer;
+- slave select was inactive for at least five `clk_i` periods or, with CPHA 0,
+  four periods plus the complete first-bit delay if that is longer;
+- it was not accepted near the previous selection either, if that transaction
+  also had a short interval. The risk starts at the margin of the first rule
+  before that selection and ends at that transaction's first-word decision.
+
+The second rule matters for a word queued during a transaction that ended before
+the slave observed its first-word decision. That word becomes visible to the SPI
+domain only after the slave observes the release. Any other word can be sent
+mixed, lost, or duplicated.
 
 ## RX delivery contract
 
@@ -1252,9 +1378,9 @@ pulses for exactly one `clk_i` cycle.
 
 Underflow does not alter RX operation. Within a continuous transfer, a later
 word accepted too late for the current boundary is preserved for the next
-boundary rather than being inserted into the word already in progress. This
-does not cover a first word that violates the
-[preload requirement](#known-limitation-late-first-tx-word).
+boundary rather than being inserted into the word already in progress. A first
+word accepted too late gives one underflow event if the
+[first-word timing](#first-word-timing) is met.
 
 ## Reset behavior
 
@@ -1281,11 +1407,11 @@ requests and acknowledgements, and underflow events cross between them using
 toggle-based protocols. Multi-bit RX and TX values are bundled with those
 events and held stable across the crossing.
 
-The first TX word is an intentional exception: because no SPI clock edge is
-available before selection, it relies on a preselected setup relationship, not
-on the ordinary synchronized request path. Its handshake must complete early
-enough for the internal mailbox word and request state to be stable with
-sufficient margin before slave select and the first relevant SCK edge.
+The first TX word is an intentional exception. No SPI clock edge is available
+before selection, so its request cannot pass through a synchronizer in the SPI
+domain. The slave observes selection in `clk_i` instead, and stops changing the
+request before the first SCK edge. This needs the select-to-SCK interval in
+[First-word timing](#first-word-timing).
 
 These protocol rules do not replace static-timing or CDC constraints. See
 [`constraints/README.md`](constraints/README.md) for the crossing structures,
@@ -1314,6 +1440,26 @@ and a following word,
 post-activity reset, all-zero underflow data and one-cycle underflow pulses,
 completed-word delivery after immediate deselection, and high-impedance MISO
 release.
+
+A separate runner checks the first TX word. It needs Python 3.10 or later and no
+additional packages.
+
+```bash
+python3 sim/run_first_word_regression.py
+python3 sim/test_run_first_word_regression.py
+```
+
+It adds separate delays to the groups of registers that read the TX request,
+data, slave select, and first-word state, in a temporary copy of the RTL. It then varies the
+acceptance time, the previous transaction, the inactive time, the select-to-SCK
+interval, and the clock phase together. It covers the four modes, both bit
+orders, both select polarities, widths 8, 9, 13, and 32, aborted and continuous
+transfers, and reset. The delays use nearly all of the budget in
+[`constraints/README.md`](constraints/README.md). The checks include the
+position of the word as well as its integrity, and the rules for a shorter
+select-to-SCK interval. The second command inserts
+defects in temporary copies and checks that the regression detects them. The
+injected delays model skew. They do not model metastability.
 
 Run either native entry point:
 
@@ -1356,11 +1502,11 @@ The slave does not provide:
   command interpretation;
 - slave-select filtering, clock control, or clock stretching;
 - defined behavior for reset while selected;
-- a guaranteed first TX word when the
-  [preload requirement](#known-limitation-late-first-tx-word) is violated.
+- protection of a TX word accepted near selection when the
+  [first-word timing](#first-word-timing) is not met.
 
 The integration must keep `clk_i` faster than `spi_sck_i`, meet the completed
-word event-rate assumption, preload the first TX word, operate slave select
+word event-rate assumption, meet the first-word timing, operate slave select
 consistently with the selected SPI mode, and constrain all CDC, external I/O,
 select, reset, and tri-state timing for the target device and board. The core
 specifies no universal maximum SCK frequency.
