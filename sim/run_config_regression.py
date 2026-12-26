@@ -152,6 +152,51 @@ def boundary_fixture(scratch: Path, wide: bool, *, spi_mode: int = 0) -> Path:
     return source
 
 
+def timeout_fixture(scratch: Path, setup_ns: int, timeout_ms: int) -> Path:
+    # One 8-bit attempt at H=1 needs setup + 21 cycles. A millisecond lasts 100 cycles.
+    root = {
+        "schema_version": 1, "protocol": "spi", "name": "board_config", "clk_freq_hz": 100000,
+        "devices": {"chip": {
+            "chip_select": 0, "spi_freq_hz": 50000, "cs_setup_ns": setup_ns,
+            "register_address_bits": 8, "register_data_bits": 8,
+            "access": {"read": {"tx": [{"field": "address"}], "rx": {"offset_bits": 0}}},
+        }},
+        "configuration": [{"op": "wait_until", "device": "chip", "register": 1, "expected": 255, "mask": 255,
+                           "poll_interval_ms": 1, "timeout_ms": timeout_ms}],
+    }
+    source = scratch / f"timeout_{setup_ns}_{timeout_ms}.json"
+    source.write_bytes((json.dumps(root) + "\n").encode("utf-8"))
+    return source
+
+
+def verify_timeout_boundary(ghdl: str, scratch: Path) -> None:
+    bench = "tb_lm_spi_generated_timeout"
+    marker = "JSON-generated SPI timeout boundary self-check passed"
+    print("Running JSON-generated SPI timeout case (minimum timeout)", flush=True)
+    accepted = analyze(ghdl, scratch, "minimum timeout", timeout_fixture(scratch, 790_000, 1))
+    simulate(ghdl, accepted, bench, marker, "-gg_expect_timeout=false")
+
+    rejected = timeout_fixture(scratch, 800_000, 1)
+    result = subprocess.run(
+        [sys.executable, "-B", str(ROOT / "tools/gen_spi_config.py"), "validate", str(rejected)],
+        capture_output=True, encoding="utf-8", timeout=120, check=False,
+    )
+    if result.returncode != 1 or "configuration[0].timeout_ms: requested 1 ms" not in result.stderr:
+        raise RuntimeError("timeout one cycle below the minimum was not rejected by the generator")
+    print("Verified rejection of a timeout one cycle below the minimum")
+
+    # Restore the rejected timeout in generated VHDL to show that the RTL cannot meet it.
+    print("Running JSON-generated SPI timeout case (one cycle below the minimum)", flush=True)
+    directory = analyze(ghdl, scratch, "short timeout", timeout_fixture(scratch, 800_000, 2))
+    package = directory / "board_config_pkg.vhd"
+    text = package.read_text(encoding="utf-8")
+    if text.count("timeout_ms => 2") != 1:
+        raise RuntimeError("expected exactly one generated timeout in the boundary fixture")
+    package.write_bytes(text.replace("timeout_ms => 2", "timeout_ms => 1").encode("utf-8"))
+    run([ghdl, "-a", "--std=93", str(package), str(SIM / "generated_config_top.vhd")], directory)
+    simulate(ghdl, directory, bench, marker, "-gg_expect_timeout=true")
+
+
 def verify_error_sources(source: Path, directory: Path) -> None:
     listing = run([sys.executable, "-B", str(ROOT / "tools/gen_spi_config.py"), "inspect", str(source)], directory)
     for pc, source_path, opcode in ((2, "configuration[0].verify", "VERIFY"), (5, "configuration[2]", "WAIT_UNTIL")):
@@ -196,6 +241,8 @@ def regression(ghdl: str, scratch: Path) -> None:
         simulate(ghdl, directory, "tb_lm_spi_generated_frames", "JSON-generated SPI frame self-check passed",
                  "-gg_case=1", f"-gg_spi_mode={spi_mode}")
         synthesize(ghdl, directory)
+
+    verify_timeout_boundary(ghdl, scratch)
 
 
 def main() -> int:

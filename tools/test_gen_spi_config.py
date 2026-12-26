@@ -79,7 +79,7 @@ VALUE = {"field": "value"}
 WRITE = {"op": "write", "device": "chip", "register": 0x12, "value": 0x34}
 READ = {"op": "read", "device": "chip", "register": 0x12, "id": 255}
 VERIFY = {"op": "verify", "device": "chip", "register": 0x12, "expected": 0x32, "mask": 0xF0}
-POLL = {**VERIFY, "op": "wait_until", "poll_interval_ms": 3, "timeout_ms": 2}
+POLL = {**VERIFY, "op": "wait_until", "poll_interval_ms": 7001, "timeout_ms": 7000}
 DELAY = {"op": "delay", "delay_ms": 0}
 
 
@@ -578,7 +578,7 @@ class ExpansionTests(Rejections):
         self.assertEqual(program.instructions[5].mask, 0x81)
         self.assertEqual(program.instructions[6].result_id, 255)
         self.assertEqual((program.instructions[7].value, program.instructions[7].mask), (0x32, 0xF0))
-        self.assertEqual((program.instructions[9].poll_ms, program.instructions[9].timeout_ms), (3, 2))
+        self.assertEqual((program.instructions[9].poll_ms, program.instructions[9].timeout_ms), (7001, 7000))
         self.assertEqual(normalize(config({**WRITE, "verify": True})).frame_capacity, 20)
 
     def test_periodic_all_register_operations_and_duplicate_ids(self):
@@ -594,6 +594,43 @@ class ExpansionTests(Rejections):
         ])
         self.assertEqual([i.result_id for i in program.instructions if i.opcode is Opcode.op_read], [255, 255])
         self.assertEqual(program.frame_capacity, 20)
+
+    def test_wait_until_timeout_allows_one_attempt(self):
+        # The timeout must cover setup + (2N - 1) * H + hold + 5 system-clock cycles.
+        read = {"read": read_template([ADDRESS.copy()], 0)}
+        for clock, changes, minimum, cycles in (
+            (101, {}, 6624, 670),
+            (100_000, {"spi_freq_hz": 50_000, "access": read, "cs_setup_ns": 790_000}, 1, 100),
+            (100_000, {"spi_freq_hz": 50_000, "access": read, "cs_setup_ns": 800_000}, 2, 101),
+            (100_000, {"spi_freq_hz": 50_000, "access": read, "cs_hold_ns": 800_000}, 2, 101),
+            (1_000_000, {"spi_freq_hz": 7_000, "access": read}, 2, 1087),
+            (101, {"spi_freq_hz": 50, "access": read}, 357, 37),
+        ):
+            devices = {"chip": profile(**changes)}
+            for path, build in (
+                ("configuration[0]", lambda op: config(op, clk_freq_hz=clock, devices=devices)),
+                ("monitoring.operations[0]", lambda op: config(
+                    clk_freq_hz=clock, devices=devices, monitoring={"interval_ms": 1, "operations": [op]})),
+            ):
+                with self.subTest(clock=clock, changes=changes, path=path):
+                    accepted = normalize(build({**POLL, "timeout_ms": minimum}))
+                    self.assertIn(minimum, [i.timeout_ms for i in accepted.instructions])
+                    if minimum > 1:
+                        self.assert_rejection(
+                            normalize, build({**POLL, "timeout_ms": minimum - 1}), "semantic error",
+                            f"{path}.timeout_ms", f"requested {minimum - 1} ms, but one ",
+                        )
+                        self.assert_rejection(
+                            normalize, build({**POLL, "timeout_ms": minimum - 1}), "semantic error",
+                            f"{path}.timeout_ms", f"requires at least {minimum} ms ({cycles} system-clock cycles)",
+                        )
+
+    def test_wait_until_minimum_above_supported_timeout(self):
+        self.assert_rejection(
+            normalize, config({**POLL, "timeout_ms": 65535}, clk_freq_hz=2, devices={"chip": profile(spi_freq_hz=1, access={
+                "read": read_template([ADDRESS.copy(), constant(0, 120)], 0)})}),
+            "semantic error", "configuration[0].timeout_ms", "above the supported maximum of 65535 ms",
+        )
 
     def test_access_directions_and_automatic_verify(self):
         full = profile()
