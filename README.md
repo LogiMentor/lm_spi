@@ -33,8 +33,26 @@ selected.
 - explicit CDC and implementation guidance for the independent clock domains;
 - native Bash and PowerShell GHDL regression and synthesis flows.
 
+## Known limitation: late first TX word
+
+> **The slave does not guarantee the first TX word of a transaction unless the
+> word is preloaded before slave select asserts.** This affects all four SPI
+> modes. If the preload requirement is violated, the word can be sent mixed,
+> lost, or duplicated, even without a `tx_underflow_o` pulse.
+>
+> An application attached to an asynchronous controller cannot enforce this
+> requirement by itself, because it does not know when select will assert.
+> The system must guarantee it, for example with a word that is always queued
+> in time or with a minimum idle interval agreed with the controller.
+
+See [TX valid and ready contract](#tx-valid-and-ready-contract) for the
+requirement and [`constraints/README.md`](constraints/README.md) for the
+crossing structure. Later words in a continuous transfer use the synchronized
+request path and are not affected.
+
 ## Contents
 
+- [Known limitation: late first TX word](#known-limitation-late-first-tx-word)
 - [Repository layout](#repository-layout)
 - [SPI master](#spi-master)
 - [Autonomous SPI sequencer](#autonomous-spi-sequencer)
@@ -1169,9 +1187,19 @@ released to `'Z'` immediately whenever the slave is deselected, allowing a
 shared MISO bus when the board-level electrical design supports it.
 
 Deselection before all `g_data_width` capture edges discards the partial RX
-word. A TX word whose serialization has started is considered consumed and is
-not replayed after deselection. A queued following TX word that has not started
-survives deselection and is used by the next selected transaction.
+word. A TX word is consumed at one specific SCK edge with the slave selected.
+The rule is the same for the first word and for each following word of a
+continuous transfer.
+
+| CPHA | Consumption edge of a TX word |
+| ---: | --- |
+| 0 | First MISO change edge after the capture edge of that word's first bit. The change edge that closes the previous word does not consume the new one. |
+| 1 | MISO change edge that launches that word's first bit. |
+
+A word deselected at or after its consumption edge is not replayed. A word
+deselected before that edge stays queued and is sent whole in the next selected
+transaction. With CPHA 0, the controller may therefore already have captured
+the first bit of a word that is sent again.
 
 ## TX valid and ready contract
 
@@ -1189,17 +1217,24 @@ capture of the current mailbox word, `tx_ready_o` reasserts after return-path
 CDC latency, so the next word can be queued while the current SPI word is still
 running.
 
-The first TX word must be accepted before `spi_ssel_i` is asserted. For a
-gap-free continuous transfer, each later word must be accepted early enough
-for its request toggle to traverse the synchronized SPI change-edge path before
-the next word boundary. This timing depends on `clk_i`, `spi_sck_i`, phase, and
-implementation delays; `tx_ready_o` reassertion alone is not a promise that a
-newly accepted word can meet an imminent boundary.
+The first TX word must be accepted before `spi_ssel_i` is asserted, early
+enough to be stable at selection and at the first SCK edge. If this preload
+requirement is violated, the transmitted word and the related handshake and
+underflow status are not guaranteed. The word can be mixed, lost, or
+duplicated, even without underflow. See the
+[known limitation](#known-limitation-late-first-tx-word).
+
+For a gap-free continuous transfer, each later word must be accepted early
+enough for its request toggle to traverse the synchronized SPI change-edge path
+before the next word boundary. This timing depends on `clk_i`, `spi_sck_i`,
+phase, and implementation delays; `tx_ready_o` reassertion alone is not a
+promise that a newly accepted word can meet an imminent boundary.
 
 The mailbox data remains stable until the SPI domain captures the complete
-word. A late refill therefore cannot tear or mix word data. If it misses the
-boundary, the slave sends the underflow word and preserves the accepted refill
-for the following word.
+word. A late refill for a later word of a continuous transfer therefore cannot
+tear or mix word data. If it misses the boundary, the slave sends the underflow
+word and preserves the accepted refill for the following word. This guarantee
+does not cover a first word that violates the preload requirement.
 
 ## RX delivery contract
 
@@ -1221,12 +1256,16 @@ destination synchronizer to observe each toggle; otherwise events can alias.
 
 If no TX word is available when a new SPI word begins, the slave emits an
 all-zero word of `g_data_width` bits. One underflow event is generated for each
-such word. After event-toggle synchronization, `tx_underflow_o` pulses for
-exactly one `clk_i` cycle.
+such word, at the edge where a queued word would have been
+[consumed](#spi-protocol-behavior). An empty word deselected before that edge
+reports no underflow. After event-toggle synchronization, `tx_underflow_o`
+pulses for exactly one `clk_i` cycle.
 
-Underflow does not alter RX operation. A word accepted too late for the current
-boundary is preserved for the next boundary rather than being inserted into
-the word already in progress.
+Underflow does not alter RX operation. Within a continuous transfer, a later
+word accepted too late for the current boundary is preserved for the next
+boundary rather than being inserted into the word already in progress. This
+does not cover a first word that violates the
+[preload requirement](#known-limitation-late-first-tx-word).
 
 ## Reset behavior
 
@@ -1281,6 +1320,8 @@ They also perform the following slave checks.
 The functional regression checks normal transfers, held-valid ready/valid
 behavior, writes presented without a handshake, continuous refill, late refill
 without torn words, partial transaction deselection, queued-word preservation,
+deselection on both sides of the consumption and underflow edge for the first
+and a following word,
 post-activity reset, all-zero underflow data and one-cycle underflow pulses,
 completed-word delivery after immediate deselection, and high-impedance MISO
 release.
@@ -1301,7 +1342,7 @@ or interoperability certification.
 
 ## Limitations and integration assumptions
 
-The slave has the following limitations.
+The slave does not provide:
 
 - RX backpressure or an RX FIFO;
 - a TX FIFO beyond the one-entry source-domain mailbox;
@@ -1309,7 +1350,9 @@ The slave has the following limitations.
 - multi-I/O SPI, Dual/Quad/Octal SPI, protocol framing, register maps, CRC, or
   command interpretation;
 - slave-select filtering, clock control, or clock stretching;
-- reset-while-selected behavior.
+- defined behavior for reset while selected;
+- a guaranteed first TX word when the
+  [preload requirement](#known-limitation-late-first-tx-word) is violated.
 
 The integration must keep `clk_i` faster than `spi_sck_i`, meet the completed
 word event-rate assumption, preload the first TX word, operate slave select

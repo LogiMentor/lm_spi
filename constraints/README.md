@@ -62,9 +62,11 @@ CPOL/CPHA mode. Mailbox data remains stable while the request is outstanding.
 
 At a word boundary, the SPI domain captures the complete bundled mailbox word
 before acknowledging the request. The source mailbox cannot accept replacement
-data until the acknowledgement has returned to `clk_i`. A request that arrives
-too late for one boundary therefore remains coherent and pending for the next
-word; it is not mixed into a word already in progress.
+data until the acknowledgement has returned to `clk_i`. Within a continuous
+transfer, a request for a later word that arrives too late for one boundary
+therefore remains coherent and pending for the next word; it is not mixed into
+a word already in progress. The first word after selection does not have this
+protection. See [First TX word exception](#first-tx-word-exception).
 
 ### TX acknowledgement crossing
 
@@ -95,6 +97,15 @@ The integration must complete the first-word handshake before asserting
 and request state to selection and the first applicable SCK change/sample
 edges. Do not analyze the first word as though it had traversed the normal
 two-stage request synchronizer before use.
+
+The request toggle reaches the mailbox data capture, the acknowledgement, and
+the underflow state directly for this word, without a synchronizer and through
+separate registers. A handshake that completes near the first SCK edges can
+make these registers decide differently. The word can then be mixed, lost, or
+duplicated, with or without an underflow event, in all four SPI modes. No
+timing constraint removes this risk when the preload requirement is violated.
+With an asynchronous controller, the system must guarantee the interval
+between the handshake and selection.
 
 ## STA and implementation responsibilities
 
