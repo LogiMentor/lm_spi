@@ -107,6 +107,26 @@ timing constraint removes this risk when the preload requirement is violated.
 With an asynchronous controller, the system must guarantee the interval
 between the handshake and selection.
 
+## Synchronizer attributes by vendor
+
+The RTL marks both stages of each toggle synchronizer with `ASYNC_REG`:
+`s_rx_toggle_d`/`_d2`, `s_tx_req_d`/`_d2`, `s_tx_ack_d`/`_d2`, and
+`s_tx_underflow_d`/`_d2`. This is an AMD attribute. Other flows need their own
+settings on the same registers.
+
+| Flow | Guidance |
+| --- | --- |
+| AMD Vivado | [`ASYNC_REG`](https://docs.amd.com/r/en-US/ug901-vivado-synthesis/ASYNC_REG) preserves the registers and reaches later tools. Confirm the property on the implemented cells and review `report_cdc`. |
+| Altera Quartus Prime | Set the [Synchronizer Identification](https://resources.altera.com/quartushelp/18.0/logicops/logicops/def_analyze_metastability.htm) option (`SYNCHRONIZER_IDENTIFICATION`) to `FORCED IF ASYNCHRONOUS` on the synchronizer registers. Review the metastability report. |
+| Lattice Diamond | [`ASYNC_REG` is unsupported and ignored](https://www.latticesemi.com/support/answerdatabase/6/1/6/6160). Lattice suggests grouping the synchronizer registers with `HGROUP`. |
+| Lattice Radiant, Microchip Libero SoC | Use the register preservation and placement attributes documented for the selected synthesis tool and version. Confirm that both stages remain separate registers. |
+| GHDL with Yosys | Do not rely on `ASYNC_REG`. GHDL 4.1.0 omits it from its Verilog output. GHDL 6.0.0 writes it on wires, but after `synth_ecp5` in Yosys 0.72 no flip-flop cell carried it. Add tool-specific constraints and inspect the final netlist. |
+
+These settings preserve or place registers. They do not synchronize the first
+TX word and do not replace the constraints below. The repository checks only
+the GHDL and Yosys observations above. Verify the other flows with the
+documentation of the tool version in use.
+
 ## STA and implementation responsibilities
 
 The repository does not ship a generic SDC or XDC file. Clock, register, and
@@ -118,8 +138,8 @@ following:
 - declare `clk_i` and `spi_sck_i` and constrain their asynchronous relationship
   appropriately;
 - identify the single-bit synchronizer stages and preserve their CDC placement
-  intent, including the RTL `ASYNC_REG` attributes where the tool supports
-  them;
+  intent, using the RTL `ASYNC_REG` attributes or the
+  [equivalent for the target tool](#synchronizer-attributes-by-vendor);
 - inspect synthesis, implementation, and structural CDC reports to confirm
   that synchronizers were recognized and placed appropriately;
 - protect TX and RX bundled-data coherence with target-specific maximum-delay,
