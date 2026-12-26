@@ -617,6 +617,104 @@ begin
         severity failure;
     end procedure check_underflow;
 
+    -- Deselect a given number of SCK edges after a word boundary. The boundary
+    -- is slave selection for the first word, or the edge that closes the
+    -- previous word for a following word. A queued word is consumed, and a
+    -- missing one is reported as underflow, at the edge defined below.
+    procedure check_consumption_point(
+      constant following_word : in boolean;
+      constant queued         : in boolean;
+      constant edges          : in natural
+    ) is
+      variable v_consume_edge     : positive;
+      variable v_reached          : boolean;
+      variable v_master_rx        : std_logic_vector(g_data_width - 1 downto 0);
+      variable v_expected_tx      : std_logic_vector(g_data_width - 1 downto 0);
+      variable v_rx_before        : natural;
+      variable v_underflow_before : natural;
+    begin
+      if C_CPHA = '0' then
+        -- The change edge that follows the first capture edge of the word.
+        v_consume_edge := 2;
+      else
+        -- The change edge that launches the first bit of the word.
+        v_consume_edge := 1;
+      end if;
+      v_reached          := edges >= v_consume_edge;
+      v_rx_before        := received_count;
+      v_underflow_before := underflow_count;
+
+      if following_word then
+        load_slave_tx(C_SLAVE_TX_1);
+      elsif queued then
+        load_slave_tx(C_SLAVE_TX_2);
+      end if;
+      spi_ssel_i <= g_ssel_active_level;
+      wait for C_SCK_HALF;
+      if following_word then
+        spi_word(C_MASTER_TX_1, v_master_rx, queued, C_SLAVE_TX_2, 2);
+        assert v_master_rx = C_SLAVE_TX_1
+          report "consumption-point test corrupted the previous MISO word"
+          severity failure;
+        v_rx_before := v_rx_before + 1;
+      end if;
+      for edge in 1 to edges loop
+        wait for C_SCK_HALF;
+        spi_sck_i <= not spi_sck_i;
+      end loop;
+      release_spi_bus;
+      spi_sck_i <= C_CPOL;
+      for cycle in 1 to 8 loop
+        wait until rising_edge(clk_i);
+      end loop;
+      wait for 1 ns;
+
+      assert received_count = v_rx_before
+        report "aborted word changed the completed RX word count"
+        severity failure;
+      if queued then
+        assert (tx_ready_o = '1') = v_reached
+          report "TX word was not consumed exactly at the documented edge"
+          severity failure;
+        assert underflow_count = v_underflow_before
+          report "aborted queued TX word reported underflow"
+          severity failure;
+      else
+        assert tx_ready_o = '1'
+          report "empty TX mailbox is not ready after an aborted word"
+          severity failure;
+        if v_reached then
+          v_underflow_before := v_underflow_before + 1;
+        end if;
+        assert underflow_count = v_underflow_before
+          report "underflow was not reported exactly at the documented edge"
+          severity failure;
+      end if;
+
+      -- An unconsumed word is sent whole. Otherwise the mailbox is empty.
+      v_expected_tx := (others => '0');
+      if queued and not v_reached then
+        v_expected_tx := C_SLAVE_TX_2;
+      else
+        v_underflow_before := v_underflow_before + 1;
+      end if;
+      spi_transfer(C_MASTER_TX_2, v_master_rx);
+      wait until received_count = v_rx_before + 1 for 20 * C_CLK_PERIOD;
+      for cycle in 1 to 8 loop
+        wait until rising_edge(clk_i);
+      end loop;
+      wait for 1 ns;
+      assert received_count = v_rx_before + 1 and received_data = C_MASTER_TX_2
+        report "transfer after an aborted word was not received"
+        severity failure;
+      assert v_master_rx = v_expected_tx
+        report "wrong MISO word after the consumption-point test"
+        severity failure;
+      assert tx_ready_o = '1' and underflow_count = v_underflow_before
+        report "wrong TX state after the consumption-point test"
+        severity failure;
+    end procedure check_consumption_point;
+
     procedure check_post_activity_reset is
       variable v_zero : std_logic_vector(g_data_width - 1 downto 0);
     begin
@@ -721,6 +819,12 @@ begin
     );
     check_underflow(C_MASTER_TX_2, 11, 2);
     check_underflow(C_MASTER_TX_1, 12, 3);
+    for edges in 0 to 3 loop
+      check_consumption_point(false, true, edges);
+      check_consumption_point(false, false, edges);
+      check_consumption_point(true, true, edges);
+      check_consumption_point(true, false, edges);
+    end loop;
     check_post_activity_reset;
 
     report "PASS: mode=" & integer'image(g_mode) &
