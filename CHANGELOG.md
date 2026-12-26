@@ -7,6 +7,50 @@ unreleased changes under the heading below.
 
 ## Unreleased
 
+## 0.2.1 - 2026-12-26
+
+Maintenance release. The RTL, its interfaces, and its generics are unchanged.
+
+### Known limitations
+
+- The slave does not guarantee the first TX word of a transaction unless the
+  word is preloaded before slave select asserts. In all four SPI modes, a late
+  word can be sent mixed, lost, or duplicated, even without an underflow pulse.
+  With an asynchronous controller, the system must guarantee the preload.
+
+### Added
+
+- Slave tests that deselect on both sides of the TX consumption and underflow
+  edge, for the first and a following word, in all four SPI modes.
+- Watchdog detection tests for the Bash and PowerShell runners.
+- Generator and RTL checks on both sides of the minimum WAIT_UNTIL timeout.
+
+### Changed
+
+- The configuration generator now rejects a `wait_until` timeout that is
+  shorter than one complete attempt. Configurations accepted by 0.2.0 can
+  therefore be rejected. Such programs always ended in `err_poll_timeout`.
+  The diagnostic gives the JSON path, the requested timeout, and the minimum.
+
+### Fixed
+
+- Reject GHDL delta-cycle watchdog stops with timestamped diagnostics in the
+  Bash and PowerShell runners. A simulation interrupted after its success
+  marker could previously be reported as passed.
+- Prepare the continuous-integration runners for the GHDL setup action, which
+  needs a current Ubuntu package index and `unzip` on Windows.
+
+### Clarified
+
+- The exact SCK edge at which the slave consumes a TX word or reports underflow
+  for each clock phase, including deselection before that edge.
+- The late-word guarantees, which cover only later words of a continuous
+  transfer.
+- Synchronizer attribute guidance by vendor, because `ASYNC_REG` applies to
+  AMD tools.
+- The JSON generator description in the sequencer chapter, the functions that
+  the slave does not provide, and the tested GHDL versions.
+
 ## 0.2.0 - 2026-12-04
 
 ### Added
