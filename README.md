@@ -33,8 +33,26 @@ selected.
 - explicit CDC and implementation guidance for the independent clock domains;
 - native Bash and PowerShell GHDL regression and synthesis flows.
 
+## Known limitation: late first TX word
+
+> **The slave does not guarantee the first TX word of a transaction unless the
+> word is preloaded before slave select asserts.** This affects all four SPI
+> modes. If the preload requirement is violated, the word can be sent mixed,
+> lost, or duplicated, even without a `tx_underflow_o` pulse.
+>
+> An application attached to an asynchronous controller cannot enforce this
+> requirement by itself, because it does not know when select will assert.
+> The system must guarantee it, for example with a word that is always queued
+> in time or with a minimum idle interval agreed with the controller.
+
+See [TX valid and ready contract](#tx-valid-and-ready-contract) for the
+requirement and [`constraints/README.md`](constraints/README.md) for the
+crossing structure. Later words in a continuous transfer use the synchronized
+request path and are not affected.
+
 ## Contents
 
+- [Known limitation: late first TX word](#known-limitation-late-first-tx-word)
 - [Repository layout](#repository-layout)
 - [SPI master](#spi-master)
 - [Autonomous SPI sequencer](#autonomous-spi-sequencer)
@@ -77,8 +95,10 @@ selected.
 | `src/lm_spi_slave.vhd` | Synthesizable public SPI slave RTL |
 | `sim/tb_lm_spi_slave.vhd` | Self-checking functional regression |
 | `sim/tb_lm_spi_slave_invalid.vhd` | Expected-failure generic checks |
+| `sim/tb_lm_spi_generated_timeout.vhd` | Generated WAIT_UNTIL timeout boundary check |
 | `sim/run_ghdl.sh` | Native Bash analysis, synthesis, and regression runner |
 | `sim/run_ghdl.ps1` | Native PowerShell analysis, synthesis, and regression runner |
+| `sim/test_run_ghdl.sh`, `sim/test_run_ghdl.ps1` | Watchdog detection tests for the native runners |
 | `constraints/README.md` | CDC structure and target-constraint guidance |
 | `tools/` | Repository hygiene and Git-hook setup tools |
 | `CONTRIBUTING.md` | Contribution and release-candidate checks |
@@ -548,23 +568,11 @@ after CONFIG_DONE, followed by a nonempty body of WRITE, READ, VERIFY,
 or WAIT_UNTIL instructions, followed by LOOP_END. A finite program ends
 with END_PROGRAM. The terminal instruction is the last array entry.
 
-A future deterministic SPI generator will follow the schema and CLI
-conventions of the [pinned I2C generator](https://github.com/LogiMentor/lm_i2c/tree/62beaf881771fc4ec4c9ac3e859c87ff2e8e54d7).
-Its input will use `schema_version = 1` and require top-level `protocol = "spi"`,
-`name`, `devices`, and `configuration`. Optional fields are `startup_delay_ms`
-and `monitoring`, with periodic operations in `monitoring.operations`. The
-byte-order fields are `register_address_byte_order` and
-`register_data_byte_order`, without aliases.
-
-The generator will resolve device aliases to indices deterministically and
-use shared device-profile and frame-capacity constants. One immutable
-normalized instruction representation will feed both deterministic VHDL-93
-emission and `inspect`, including PC and SOURCE provenance. SOURCE stays in
-software. Output will use explicit `device` and `frame_bits`, chronological
-TX frames with VHDL-93-compatible literals for arbitrary bit lengths, and
-defined logical bit and byte ordering. Automatic WRITE verification will
-derive its physical read frame and RX descriptor independently of the write
-frame.
+The [JSON configuration generator](#json-configuration-generator) produces
+these arrays from a schema-v1 description. It follows the schema and CLI
+conventions of the [pinned I2C generator](https://github.com/LogiMentor/lm_i2c/tree/62beaf881771fc4ec4c9ac3e859c87ff2e8e54d7)
+and derives the physical read frame and RX descriptor of an automatic VERIFY
+independently of the write frame.
 
 ### Chronological TX frames and numerical RX fields
 
@@ -894,6 +902,21 @@ mapping.
 | `delay` | `delay_ms` | Integer 0–65,535. Configuration only. |
 | `wait_until` | `device`, `register`, `expected`, `mask`, `poll_interval_ms`, `timeout_ms` | Comparison uses the same rules as VERIFY. Poll interval and timeout are integers 1–65,535 ms, including intervals longer than the timeout. |
 
+The `wait_until` timeout must allow at least one complete attempt. With the
+terms of the [master response latency](#master-timing-and-reset), the
+compiler rejects a timeout unless
+
+```text
+ceil(clk_freq_hz * timeout_ms / 1000) >= S + (2N - 1) × H + Hd + 5
+```
+
+The diagnostic reports the JSON path, the requested timeout, and the minimum
+in milliseconds. A shorter timeout always ends in `err_poll_timeout`, even
+when the received data matches. The minimum assumes that the master can accept
+the command immediately. Allow more time for a preceding inactive interval
+and for every retry the application needs. Handwritten programs do not
+receive this check.
+
 All logical values must fit the resolved format. Automatic VERIFY
 compiles the applicable read template and RX descriptor independently,
 using the original logical write value and its mask. Both access
@@ -1062,6 +1085,8 @@ simulation clock and scaled device and application timing. It checks
 verify and timeout failures, periodic backpressure, split fields, all
 four logical RX orders, SPI modes 0 through 3, 1-, 13-, and 128-bit
 frames, device 255, and finite completion at END_PROGRAM at PC 255.
+It also simulates the shortest accepted WAIT_UNTIL timeout and shows that the
+sequencer times out when the same timeout is one clock too short.
 The runner limits each direct subprocess to 120 seconds and requires
 each simulation to exit successfully with exactly one success marker
 and no GHDL error, failure, or simulation watchdog diagnostic.
@@ -1151,9 +1176,19 @@ released to `'Z'` immediately whenever the slave is deselected, allowing a
 shared MISO bus when the board-level electrical design supports it.
 
 Deselection before all `g_data_width` capture edges discards the partial RX
-word. A TX word whose serialization has started is considered consumed and is
-not replayed after deselection. A queued following TX word that has not started
-survives deselection and is used by the next selected transaction.
+word. A TX word is consumed at one specific SCK edge with the slave selected.
+The rule is the same for the first word and for each following word of a
+continuous transfer.
+
+| CPHA | Consumption edge of a TX word |
+| ---: | --- |
+| 0 | First MISO change edge after the capture edge of that word's first bit. The change edge that closes the previous word does not consume the new one. |
+| 1 | MISO change edge that launches that word's first bit. |
+
+A word deselected at or after its consumption edge is not replayed. A word
+deselected before that edge stays queued and is sent whole in the next selected
+transaction. With CPHA 0, the controller may therefore already have captured
+the first bit of a word that is sent again.
 
 ## TX valid and ready contract
 
@@ -1171,17 +1206,24 @@ capture of the current mailbox word, `tx_ready_o` reasserts after return-path
 CDC latency, so the next word can be queued while the current SPI word is still
 running.
 
-The first TX word must be accepted before `spi_ssel_i` is asserted. For a
-gap-free continuous transfer, each later word must be accepted early enough
-for its request toggle to traverse the synchronized SPI change-edge path before
-the next word boundary. This timing depends on `clk_i`, `spi_sck_i`, phase, and
-implementation delays; `tx_ready_o` reassertion alone is not a promise that a
-newly accepted word can meet an imminent boundary.
+The first TX word must be accepted before `spi_ssel_i` is asserted, early
+enough to be stable at selection and at the first SCK edge. If this preload
+requirement is violated, the transmitted word and the related handshake and
+underflow status are not guaranteed. The word can be mixed, lost, or
+duplicated, even without underflow. See the
+[known limitation](#known-limitation-late-first-tx-word).
+
+For a gap-free continuous transfer, each later word must be accepted early
+enough for its request toggle to traverse the synchronized SPI change-edge path
+before the next word boundary. This timing depends on `clk_i`, `spi_sck_i`,
+phase, and implementation delays; `tx_ready_o` reassertion alone is not a
+promise that a newly accepted word can meet an imminent boundary.
 
 The mailbox data remains stable until the SPI domain captures the complete
-word. A late refill therefore cannot tear or mix word data. If it misses the
-boundary, the slave sends the underflow word and preserves the accepted refill
-for the following word.
+word. A late refill for a later word of a continuous transfer therefore cannot
+tear or mix word data. If it misses the boundary, the slave sends the underflow
+word and preserves the accepted refill for the following word. This guarantee
+does not cover a first word that violates the preload requirement.
 
 ## RX delivery contract
 
@@ -1203,12 +1245,16 @@ destination synchronizer to observe each toggle; otherwise events can alias.
 
 If no TX word is available when a new SPI word begins, the slave emits an
 all-zero word of `g_data_width` bits. One underflow event is generated for each
-such word. After event-toggle synchronization, `tx_underflow_o` pulses for
-exactly one `clk_i` cycle.
+such word, at the edge where a queued word would have been
+[consumed](#spi-protocol-behavior). An empty word deselected before that edge
+reports no underflow. After event-toggle synchronization, `tx_underflow_o`
+pulses for exactly one `clk_i` cycle.
 
-Underflow does not alter RX operation. A word accepted too late for the current
-boundary is preserved for the next boundary rather than being inserted into
-the word already in progress.
+Underflow does not alter RX operation. Within a continuous transfer, a later
+word accepted too late for the current boundary is preserved for the next
+boundary rather than being inserted into the word already in progress. This
+does not cover a first word that violates the
+[preload requirement](#known-limitation-late-first-tx-word).
 
 ## Reset behavior
 
@@ -1263,6 +1309,8 @@ They also perform the following slave checks.
 The functional regression checks normal transfers, held-valid ready/valid
 behavior, writes presented without a handshake, continuous refill, late refill
 without torn words, partial transaction deselection, queued-word preservation,
+deselection on both sides of the consumption and underflow edge for the first
+and a following word,
 post-activity reset, all-zero underflow data and one-cycle underflow pulses,
 completed-word delivery after immediate deselection, and high-impedance MISO
 release.
@@ -1277,13 +1325,29 @@ bash sim/run_ghdl.sh
 ./sim/run_ghdl.ps1
 ```
 
+Continuous integration uses GHDL 6.0.0 with the mcode backend on Ubuntu 24.04
+and Windows Server 2025. The Bash runner and the generator regression have also
+been run with GHDL 4.1.0. GHDL 1.0.0, as packaged by Ubuntu 22.04, is not
+sufficient: it does not support the analysis options of the native runners, and
+its synthesis of the generated top exceeds the 120-second limit.
+
+Test that the runners reject simulations stopped by a GHDL watchdog:
+
+```bash
+bash sim/test_run_ghdl.sh
+```
+
+```powershell
+./sim/test_run_ghdl.ps1
+```
+
 The regression is simulation and GHDL synthesis evidence. It is not formal
 verification, timing closure, FPGA or ASIC implementation, hardware testing,
 or interoperability certification.
 
 ## Limitations and integration assumptions
 
-The slave has the following limitations.
+The slave does not provide:
 
 - RX backpressure or an RX FIFO;
 - a TX FIFO beyond the one-entry source-domain mailbox;
@@ -1291,7 +1355,9 @@ The slave has the following limitations.
 - multi-I/O SPI, Dual/Quad/Octal SPI, protocol framing, register maps, CRC, or
   command interpretation;
 - slave-select filtering, clock control, or clock stretching;
-- reset-while-selected behavior.
+- defined behavior for reset while selected;
+- a guaranteed first TX word when the
+  [preload requirement](#known-limitation-late-first-tx-word) is violated.
 
 The integration must keep `clk_i` faster than `spi_sck_i`, meet the completed
 word event-rate assumption, preload the first TX word, operate slave select

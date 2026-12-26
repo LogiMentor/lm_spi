@@ -46,7 +46,7 @@ PROJECT_UNITS = frozenset("""
     tb_lm_spi_master tb_lm_spi_master_frequency tb_lm_spi_master_inactive
     tb_lm_spi_master_invalid tb_lm_spi_master_slave tb_lm_spi_slave tb_lm_spi_slave_invalid
     tb_lm_spi_seq_bus tb_lm_spi_seq_invalid tb_lm_spi_seq_slave tb_lm_spi_seq_timer
-    tb_lm_spi_generated_equivalence tb_lm_spi_generated_frames
+    tb_lm_spi_generated_equivalence tb_lm_spi_generated_frames tb_lm_spi_generated_timeout
 """.split())
 PROTOCOL = "spi"
 RENAMED_PROFILE_FIELDS = {
@@ -362,6 +362,24 @@ def ceil_div(numerator: int, denominator: int) -> int:
     return (numerator + denominator - 1) // denominator
 
 
+def attempt_cycles(profile: PhysicalProfile, frame_bits: int) -> int:
+    """Return the shortest WAIT_UNTIL deadline that one attempt can meet, in system-clock cycles."""
+    response = profile.setup_cycles + (2 * frame_bits - 1) * profile.half_period + profile.hold_cycles + 2
+    # Command acceptance and response consumption take one cycle each. The deadline wins a tie.
+    return response + 3
+
+
+def check_timeout(instruction: Instruction, profile: PhysicalProfile, clock: int) -> None:
+    cycles = attempt_cycles(profile, instruction.frame_bits)
+    # The sequencer rounds the timeout up to system-clock cycles.
+    minimum = (cycles - 1) * 1000 // clock + 1
+    if instruction.timeout_ms < minimum:
+        limit = f", above the supported maximum of {MAX_MS} ms" if minimum > MAX_MS else ""
+        raise ConfigError("semantic error", f"{instruction.source}.timeout_ms",
+                          f"requested {instruction.timeout_ms} ms, but one {instruction.frame_bits}-bit attempt "
+                          f"requires at least {minimum} ms ({cycles} system-clock cycles){limit}")
+
+
 def physical_profile(alias: str, profile: dict[str, object], path: str, clock: int) -> PhysicalProfile:
     index = bounded_int(profile["chip_select"], f"{path}.chip_select", 0, MAX_DEVICES - 1)
     frequency = bounded_int(profile["spi_freq_hz"], f"{path}.spi_freq_hz", 1, MAX_TIMING)
@@ -607,7 +625,7 @@ def compile_transfer(instruction: Instruction, device: Device, access: AccessFor
 
 
 def expand_operation(
-    value: object, path: str, devices: dict[str, Device], monitoring: bool
+    value: object, path: str, devices: dict[str, Device], clock: int, monitoring: bool
 ) -> tuple[Instruction, ...]:
     operation = object_at(value, path)
     if "op" not in operation:
@@ -658,16 +676,19 @@ def expand_operation(
         poll = bounded_int(operation["poll_interval_ms"], f"{path}.poll_interval_ms", 1, MAX_MS)
         timeout = bounded_int(operation["timeout_ms"], f"{path}.timeout_ms", 1, MAX_MS)
         instruction = replace(instruction, poll_ms=poll, timeout_ms=timeout)
-    return (compile_transfer(instruction, device, access),)
+    compiled = compile_transfer(instruction, device, access)
+    if opcode is Opcode.op_wait_until:
+        check_timeout(compiled, device.physical, clock)
+    return (compiled,)
 
 
 def expand_operations(
-    operations: list, path: str, devices: dict[str, Device], monitoring: bool = False
+    operations: list, path: str, devices: dict[str, Device], clock: int, monitoring: bool = False
 ) -> list[Instruction]:
     return [
         instruction
         for index, operation in enumerate(operations)
-        for instruction in expand_operation(operation, f"{path}[{index}]", devices, monitoring)
+        for instruction in expand_operation(operation, f"{path}[{index}]", devices, clock, monitoring)
     ]
 
 
@@ -699,7 +720,7 @@ def normalize(value: object) -> Program:
     instructions = []
     if startup > 0:
         instructions.append(Instruction(Opcode.op_delay, delay_ms=startup, source="startup_delay_ms"))
-    instructions.extend(expand_operations(configuration, "configuration", devices))
+    instructions.extend(expand_operations(configuration, "configuration", devices, clock))
     instructions.append(Instruction(Opcode.op_config_done, source=SOURCE_CONFIG_DONE))
     monitoring_operations = []
     if "monitoring" in root:
@@ -710,7 +731,8 @@ def normalize(value: object) -> Program:
         if not monitoring_operations:
             raise ConfigError("semantic error", "monitoring.operations", "expected at least one operation")
         instructions.append(Instruction(Opcode.op_loop_begin, source="monitoring"))
-        instructions.extend(expand_operations(monitoring_operations, "monitoring.operations", devices, monitoring=True))
+        instructions.extend(
+            expand_operations(monitoring_operations, "monitoring.operations", devices, clock, monitoring=True))
         instructions.append(Instruction(Opcode.op_loop_end, loop_ms=interval, source="monitoring.interval_ms"))
     else:
         instructions.append(Instruction(Opcode.op_end_program, source=SOURCE_END_PROGRAM))

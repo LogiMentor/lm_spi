@@ -630,7 +630,7 @@ function Invoke-GhdlWithMarker {
     $script:ghdlFailureExitCode = $result.ExitCode
     throw "$Description failed with exit code $($result.ExitCode)."
   }
-  if ($text -cmatch '\(assert(ion)? (error|failure)\):|simulation stopped by --stop-(time|delta)') {
+  if ($text -cmatch '\(assert(ion)? (error|failure)\):|simulation stopped (@\S+ )?by --stop-(time|delta)') {
     throw "$Description ended with an assertion or simulation watchdog."
   }
   $markerCount = [regex]::Matches(
@@ -673,7 +673,7 @@ function Invoke-GhdlExpectedFailure {
     $_ -cmatch '\(assert(ion)? failure\):' -and $_.Contains($Expected)
   })
   if ($expectedFailures.Count -eq 0 -or $failures.Count -ne $expectedFailures.Count -or
-      $text -cmatch 'simulation stopped by --stop-(time|delta)') {
+      $text -cmatch 'simulation stopped (@\S+ )?by --stop-(time|delta)') {
     throw "Invalid generic check failed for an unexpected reason."
   }
 
