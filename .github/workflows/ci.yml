@@ -219,6 +219,14 @@ jobs:
         shell: bash
         run: bash sim/test_run_ghdl.sh
 
+      - name: Run slave first-word regression with injected skew
+        shell: bash
+        run: python3 -B sim/run_first_word_regression.py
+
+      - name: Test first-word regression defect detection
+        shell: bash
+        run: python3 -B sim/test_run_first_word_regression.py
+
   hygiene-windows:
     name: Repository hygiene (Windows)
     runs-on: windows-2025
@@ -624,6 +632,12 @@ jobs:
 
       - name: Test PowerShell runner watchdog detection
         run: ./sim/test_run_ghdl.ps1
+
+      - name: Run slave first-word regression with injected skew
+        run: python -B sim/run_first_word_regression.py
+
+      - name: Test first-word regression defect detection
+        run: python -B sim/test_run_first_word_regression.py
 
   config-generator:
     name: Generator (${{ matrix.os }}, Python ${{ matrix.python }})
