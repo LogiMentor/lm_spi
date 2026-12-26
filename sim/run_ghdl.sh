@@ -193,7 +193,7 @@ run_with_marker() {
   shift 3
 
   run_ghdl_capture "$description" "$output_file" true "$@" || return "$?"
-  if grep -Eq '\(assert(ion)? (error|failure)\):|simulation stopped by --stop-(time|delta)' "$output_file"; then
+  if grep -Eq '\(assert(ion)? (error|failure)\):|simulation stopped (@[^[:space:]]+ )?by --stop-(time|delta)' "$output_file"; then
     printf '%s ended with an assertion or simulation watchdog.\n' "$description" >&2
     return 1
   fi
@@ -236,7 +236,7 @@ run_expected_failure() {
   fi
   if ! grep -E '\(assert(ion)? failure\):' "$output_file" | grep -F -- "$expected" >/dev/null ||
      grep -E '\(assert(ion)? (error|failure)\):' "$output_file" | grep -Fv -- "$expected" >/dev/null ||
-     grep -Eq 'simulation stopped by --stop-(time|delta)' "$output_file"; then
+     grep -Eq 'simulation stopped (@[^[:space:]]+ )?by --stop-(time|delta)' "$output_file"; then
     printf '%s\n' "Invalid generic check failed for an unexpected reason." >&2
     return 1
   fi
