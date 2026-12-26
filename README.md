@@ -77,6 +77,7 @@ selected.
 | `src/lm_spi_slave.vhd` | Synthesizable public SPI slave RTL |
 | `sim/tb_lm_spi_slave.vhd` | Self-checking functional regression |
 | `sim/tb_lm_spi_slave_invalid.vhd` | Expected-failure generic checks |
+| `sim/tb_lm_spi_generated_timeout.vhd` | Generated WAIT_UNTIL timeout boundary check |
 | `sim/run_ghdl.sh` | Native Bash analysis, synthesis, and regression runner |
 | `sim/run_ghdl.ps1` | Native PowerShell analysis, synthesis, and regression runner |
 | `constraints/README.md` | CDC structure and target-constraint guidance |
@@ -894,6 +895,21 @@ mapping.
 | `delay` | `delay_ms` | Integer 0–65,535. Configuration only. |
 | `wait_until` | `device`, `register`, `expected`, `mask`, `poll_interval_ms`, `timeout_ms` | Comparison uses the same rules as VERIFY. Poll interval and timeout are integers 1–65,535 ms, including intervals longer than the timeout. |
 
+The `wait_until` timeout must allow at least one complete attempt. With the
+terms of the [master response latency](#master-timing-and-reset), the
+compiler rejects a timeout unless
+
+```text
+ceil(clk_freq_hz * timeout_ms / 1000) >= S + (2N - 1) × H + Hd + 5
+```
+
+The diagnostic reports the JSON path, the requested timeout, and the minimum
+in milliseconds. A shorter timeout always ends in `err_poll_timeout`, even
+when the received data matches. The minimum assumes that the master can accept
+the command immediately. Allow more time for a preceding inactive interval
+and for every retry the application needs. Handwritten programs do not
+receive this check.
+
 All logical values must fit the resolved format. Automatic VERIFY
 compiles the applicable read template and RX descriptor independently,
 using the original logical write value and its mask. Both access
@@ -1062,6 +1078,8 @@ simulation clock and scaled device and application timing. It checks
 verify and timeout failures, periodic backpressure, split fields, all
 four logical RX orders, SPI modes 0 through 3, 1-, 13-, and 128-bit
 frames, device 255, and finite completion at END_PROGRAM at PC 255.
+It also simulates the shortest accepted WAIT_UNTIL timeout and shows that the
+sequencer times out when the same timeout is one clock too short.
 The runner limits each direct subprocess to 120 seconds and requires
 each simulation to exit successfully with exactly one success marker
 and no GHDL error, failure, or simulation watchdog diagnostic.
