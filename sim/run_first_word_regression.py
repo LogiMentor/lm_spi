@@ -60,8 +60,8 @@ def add_delays(source: str) -> str:
 
     clk_side, change_side = source.split("  gen_tx_change_rising :")
     sck_side, miso_side = change_side.split("  proc_tx_gen : process(")
-    clk_side = re.sub(r"(\bs_ssel_d +<= )spi_ssel_i;", r"\g<1>x_ssel;", clk_side)
-    clk_side = re.sub(r"(\bs_tx_first_d +<= )s_tx_first_word;", r"\g<1>x_first;", clk_side)
+    clk_side = replace(clk_side, r"(\bs_ssel_d +<= )spi_ssel_i;", r"\g<1>x_ssel;", 1)
+    clk_side = replace(clk_side, r"(\bs_tx_first_d +<= )s_tx_first_word;", r"\g<1>x_first;", 1)
     sck_side = replace(sck_side, r"(s_tx_underflow_toggle, )s_tx_req_toggle\b", r"\g<1>x_req_cdc", 2)
     sck_side = replace(sck_side, r"\bs_di_reg, s_tx_req_toggle\b", "x_data, x_req_data", 2)
     if re.search(r"\b(?:s_tx_req_toggle|s_di_reg)\b", sck_side):
