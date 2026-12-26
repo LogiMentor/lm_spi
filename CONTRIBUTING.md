@@ -39,6 +39,7 @@ After staging a proposed change, run:
 ./tools/check_repo_hygiene.ps1 -Mode Tracked
 ./tools/check_repo_hygiene.ps1 -Mode History -RevisionRange main..HEAD
 ./sim/run_ghdl.ps1
+./sim/test_run_ghdl.ps1
 git diff --check
 git diff --cached --check
 ```
@@ -51,6 +52,7 @@ bash tools/check_repo_hygiene.sh --staged
 bash tools/check_repo_hygiene.sh --tracked-paths
 bash tools/check_repo_hygiene.sh --history --revision-range main..HEAD
 bash sim/run_ghdl.sh
+bash sim/test_run_ghdl.sh
 git diff --check
 git diff --cached --check
 ```
