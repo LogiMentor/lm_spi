@@ -1295,7 +1295,7 @@ meets all these conditions, measured at the slave pins:
 Every accepted word is then sent whole, exactly once, and in order. Its position
 depends on when it is accepted:
 
-| Handshake, for a mailbox that is empty at selection | Position |
+| Handshake | Position |
 | --- | --- |
 | Before slave select asserts | First word of the transaction, if slave select was inactive for at least two `clk_i` periods |
 | Up to two `clk_i` periods plus the select input delay after assertion | First word, or held as below |
