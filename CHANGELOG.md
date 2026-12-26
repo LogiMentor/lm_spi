@@ -16,7 +16,8 @@ select timing. Ports and generics are unchanged.
 
 - **A TX word accepted after the slave observes selection is never the first word
   of that transaction, even if SCK starts much later.** The first word is then all
-  zeros with one underflow event, and the accepted word is sent next. For example,
+  zeros, with one underflow event if the transaction reaches the consumption edge
+  of that word. The accepted word stays queued and is sent next. For example,
   an application that loads its data when slave select asserts, and relied on a
   long wait before SCK, sent that data first with 0.2.1. That data now normally
   goes out one word later. Load the word before selection to send it first.
