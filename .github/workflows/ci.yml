@@ -210,6 +210,10 @@ jobs:
         shell: bash
         run: bash sim/run_ghdl.sh
 
+      - name: Test Bash runner watchdog detection
+        shell: bash
+        run: bash sim/test_run_ghdl.sh
+
   hygiene-windows:
     name: Repository hygiene (Windows)
     runs-on: windows-2025
@@ -603,6 +607,9 @@ jobs:
 
       - name: Run SPI native PowerShell regression
         run: ./sim/run_ghdl.ps1
+
+      - name: Test PowerShell runner watchdog detection
+        run: ./sim/test_run_ghdl.ps1
 
   config-generator:
     name: Generator (${{ matrix.os }}, Python ${{ matrix.python }})
